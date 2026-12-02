@@ -13,11 +13,13 @@
 class QScreen;
 class QButtonGroup;
 class QFrame;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPainter;
 class QPushButton;
 class AnnotationOptions;
+class SelectionSizeEditor;
 class TextRecognitionPanel;
 
 class SelectionOverlay final : public QWidget
@@ -50,9 +52,12 @@ protected:
 private:
     void updateToolbar();
     void updateToolHint();
+    void updateSizeEditor();
+    void resizeSelection(const QSize &pixels);
     void finishSelection(bool pin);
     void cancelSelection();
     void setAnnotationTool(AnnotationTool tool);
+    void finishAnnotation(const QMouseEvent *event);
     void updateAnnotationOptions();
     void removeAnnotation();
     void startText(const QPointF &position);
@@ -74,7 +79,9 @@ private:
     QImage m_desktop;
     QImage m_toolbarBackdrop;
     QFrame *m_toolbar;
+    QHBoxLayout *m_toolRow;
     QLabel *m_toolHint;
+    SelectionSizeEditor *m_sizeEditor;
     QPushButton *m_hoveredTool = nullptr;
     ColorBubble *m_colorBubble;
     QButtonGroup *m_annotationButtons;
@@ -82,7 +89,7 @@ private:
     QLineEdit *m_textEditor;
     TextRecognitionPanel *m_recognition;
     AnnotationLayer m_annotations;
-    std::array<AnnotationStyle, 5> m_toolStyles;
+    std::array<AnnotationStyle, std::size_t(AnnotationTool::Arrow) + 1> m_toolStyles;
     SelectionEdit m_edit;
     AnnotationTool m_annotationTool = AnnotationTool::None;
     QPointF m_annotationOrigin;

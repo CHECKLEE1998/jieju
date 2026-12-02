@@ -13,7 +13,7 @@
 class QPainter;
 class QPainterPath;
 
-enum class AnnotationTool { None, Text, Rectangle, Ellipse, Line };
+enum class AnnotationTool { None, Text, Rectangle, Ellipse, Line, Arrow };
 
 struct AnnotationStyle {
     QColor color{"#8bb9ff"};
@@ -28,6 +28,7 @@ public:
     void begin(AnnotationTool tool, const QPointF &position, const AnnotationStyle &style);
     void move(const QPointF &position);
     void finish(const QPointF &position);
+    void cancelDrawing();
     void addText(const QPointF &position, const QString &text, const AnnotationStyle &style);
     bool beginEdit(const QPointF &position);
     void edit(const QPointF &position, const QRectF &limits, bool constrained);
