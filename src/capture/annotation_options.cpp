@@ -1,0 +1,103 @@
+#include "annotation_options.h"
+
+#include <QButtonGroup>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSpinBox>
+
+#include <array>
+
+namespace {
+const std::array<QColor, 3> annotationColors = {QColor("#ff7d85"), QColor("#79e5ad"), QColor("#8bb9ff")};
+}
+
+AnnotationOptions::AnnotationOptions(QWidget *parent)
+    : QFrame(parent),
+      m_colors(new QButtonGroup(this)),
+      m_sizeLabel(new QLabel(tr("字号"), this)),
+      m_size(new QSpinBox(this)),
+      m_stroke(new QSpinBox(this))
+{
+    setObjectName(QStringLiteral("annotationOptions"));
+    setStyleSheet(QStringLiteral(R"(
+        QFrame#annotationOptions { border: none; border-top: 1px solid rgba(215, 223, 244, 40); }
+        QLabel { color: #c7c9d1; }
+        QPushButton { border: 2px solid transparent; border-radius: 5px; }
+        QPushButton:hover, QPushButton:focus { border-color: #9fa5b3; }
+        QPushButton:checked { border-color: #e0e1e6; }
+        QSpinBox { color: #eeeff2; background: #18191c; border: 1px solid #494b53;
+                   border-radius: 5px; padding-left: 5px; }
+        QSpinBox:focus { border-color: #8bb9ff; }
+    )"));
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(5, 6, 5, 3);
+    layout->setSpacing(7);
+
+    const QString names[] = {QStringLiteral("annotationRed"), QStringLiteral("annotationGreen"),
+                             QStringLiteral("annotationBlue")};
+    const QString labels[] = {tr("红色"), tr("绿色"), tr("蓝色")};
+    for (int i = 0; i < int(annotationColors.size()); ++i) {
+        auto *button = new QPushButton(this);
+        button->setObjectName(names[i]);
+        button->setAccessibleName(labels[i]);
+        button->setToolTip(labels[i]);
+        button->setCheckable(true);
+        button->setFixedSize(25, 25);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setStyleSheet(QStringLiteral("QPushButton { background-color: %1; }"
+                                             "QPushButton:hover { background-color: %1; }").arg(annotationColors[i].name()));
+        m_colors->addButton(button, i);
+        layout->addWidget(button);
+    }
+    layout->addStretch();
+    m_size->setObjectName(QStringLiteral("annotationTextSize"));
+    m_size->setAccessibleName(m_sizeLabel->text());
+    m_size->setRange(10, 96);
+    m_size->setFixedSize(59, 27);
+    m_size->setKeyboardTracking(false);
+    m_stroke->setObjectName(QStringLiteral("annotationStroke"));
+    auto *strokeLabel = new QLabel(tr("粗细"), this);
+    m_stroke->setAccessibleName(strokeLabel->text());
+    m_stroke->setRange(1, 18);
+    m_stroke->setFixedSize(59, 27);
+    m_stroke->setKeyboardTracking(false);
+    layout->addWidget(m_sizeLabel);
+    layout->addWidget(m_size);
+    layout->addWidget(strokeLabel);
+    layout->addWidget(m_stroke);
+
+    m_colors->button(2)->setChecked(true);
+    connect(m_colors, &QButtonGroup::idClicked, this, &AnnotationOptions::styleChanged);
+    connect(m_size, &QSpinBox::valueChanged, this, &AnnotationOptions::styleChanged);
+    connect(m_stroke, &QSpinBox::valueChanged, this, &AnnotationOptions::styleChanged);
+    hide();
+}
+
+void AnnotationOptions::showStyle(AnnotationTool tool, const AnnotationStyle &style)
+{
+    if (tool == AnnotationTool::None) {
+        hide();
+        return;
+    }
+    const QSignalBlocker sizeBlock(m_size);
+    const QSignalBlocker strokeBlock(m_stroke);
+    for (int i = 0; i < int(annotationColors.size()); ++i) {
+        if (annotationColors[i] == style.color) {
+            m_colors->button(i)->setChecked(true);
+        }
+    }
+    m_size->setValue(style.textSize);
+    const bool text = tool == AnnotationTool::Text;
+    m_stroke->setRange(1, text ? 6 : 18);
+    m_stroke->setValue(style.stroke);
+    m_sizeLabel->setVisible(text);
+    m_size->setVisible(text);
+    show();
+}
+
+AnnotationStyle AnnotationOptions::style() const
+{
+    return {annotationColors[size_t(m_colors->checkedId())], m_size->value(), m_stroke->value()};
+}

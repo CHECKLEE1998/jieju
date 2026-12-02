@@ -1,0 +1,182 @@
+#include "color_bubble.h"
+
+#include <QColor>
+#include <QHBoxLayout>
+#include <QImage>
+#include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
+#include <QVBoxLayout>
+
+#include <array>
+#include <optional>
+
+namespace {
+std::optional<QPoint> bubblePosition(const QRect &bounds, const QSize &size,
+                                     const QPoint &pointer, const QRect &toolbar)
+{
+    if (size.width() > bounds.width() || size.height() > bounds.height()) {
+        return std::nullopt;
+    }
+    constexpr int gap = 18;
+    const QRect pointerArea(pointer - QPoint(6, 6), QSize(13, 13));
+    const QRect reserved = toolbar.isEmpty() ? QRect() : toolbar.adjusted(-7, -7, 7, 7);
+    const std::array<QPoint, 8> candidates = {
+        pointer + QPoint(gap, gap),
+        pointer + QPoint(-size.width() - gap, gap),
+        pointer + QPoint(gap, -size.height() - gap),
+        pointer + QPoint(-size.width() - gap, -size.height() - gap),
+        QPoint(pointer.x() + gap, reserved.bottom() + 1),
+        QPoint(pointer.x() + gap, reserved.top() - size.height()),
+        QPoint(reserved.right() + 1, pointer.y() + gap),
+        QPoint(reserved.left() - size.width(), pointer.y() + gap)
+    };
+
+    for (const QPoint &candidate : candidates) {
+        const QPoint position(qBound(bounds.left(), candidate.x(), bounds.right() - size.width() + 1),
+                              qBound(bounds.top(), candidate.y(), bounds.bottom() - size.height() + 1));
+        const QRect bubble(position, size);
+        if (!bubble.intersects(pointerArea) && !bubble.intersects(reserved)) {
+            return position;
+        }
+    }
+    return std::nullopt;
+}
+}
+
+class ColorMagnifier final : public QWidget
+{
+public:
+    explicit ColorMagnifier(QWidget *parent) : QWidget(parent)
+    {
+        setObjectName(QStringLiteral("colorMagnifier"));
+        setFixedHeight(104);
+    }
+
+    void setSample(const QImage &desktop, const QPoint &pixel)
+    {
+        // 保留指针像素在取样区域中心，靠近屏幕边缘时补齐区域。
+        m_sample = desktop.copy(QRect(pixel - QPoint(8, 4), QSize(17, 9)));
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        if (m_sample.isNull()) {
+            return;
+        }
+
+        QPainter painter(this);
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(rect()), 6, 6);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setClipPath(clip);
+        painter.fillRect(rect(), QColor("#16171a"));
+
+        QSizeF size(m_sample.size());
+        size.scale(QSizeF(this->size()), Qt::KeepAspectRatio);
+        QRectF image(QPointF(), size);
+        image.moveCenter(QRectF(rect()).center());
+        painter.drawImage(image, m_sample);
+
+        const QSizeF pixel(image.width() / m_sample.width(), image.height() / m_sample.height());
+        QRectF target(QPointF(), pixel);
+        target.moveCenter(image.center());
+        painter.setPen(QPen(QColor("#16171a"), 3));
+        painter.drawRect(target);
+        painter.setPen(QPen(QColor("#f2f2f4"), 1));
+        painter.drawRect(target);
+    }
+
+private:
+    QImage m_sample;
+};
+
+QString colorValue(const QColor &color, ColorFormat format)
+{
+    switch (format) {
+    case ColorFormat::Rgb:
+        return QStringLiteral("rgb(%1, %2, %3)").arg(color.red()).arg(color.green()).arg(color.blue());
+    case ColorFormat::Hsl:
+        return QStringLiteral("hsl(%1, %2%, %3%)").arg(qMax(0, color.hslHue()))
+            .arg(qRound(color.hslSaturationF() * 100)).arg(qRound(color.lightnessF() * 100));
+    case ColorFormat::Hex:
+        return color.name(QColor::HexRgb).toUpper();
+    }
+    return {};
+}
+
+ColorBubble::ColorBubble(QWidget *parent)
+    : QFrame(parent),
+      m_magnifier(new ColorMagnifier(this)),
+      m_swatch(new QLabel(this)),
+      m_value(new QLabel(this)),
+      m_coordinates(new QLabel(this)),
+      m_hint(new QLabel(this))
+{
+    setObjectName(QStringLiteral("colorBubble"));
+    setAccessibleName(tr("指针下的颜色"));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setStyleSheet(QStringLiteral(R"(
+        QFrame#colorBubble { background: #202125; border: 1px solid #494b53; border-radius: 10px; }
+        QLabel#colorValue { color: #f2f2f4; font-size: 14px; font-weight: 600; }
+        QLabel#colorCoordinates { color: #c7c8ce; font-size: 12px; }
+        QLabel#colorHint { color: #afb2bb; font-size: 12px; }
+    )"));
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(10, 9, 10, 9);
+    layout->setSpacing(3);
+    layout->addWidget(m_magnifier);
+    layout->addSpacing(3);
+    m_coordinates->setObjectName(QStringLiteral("colorCoordinates"));
+    layout->addWidget(m_coordinates);
+
+    m_hint->setObjectName(QStringLiteral("colorHint"));
+    m_hint->setText(tr("C 拾取颜色  ·  Tab 切换格式"));
+    layout->addWidget(m_hint);
+    layout->addSpacing(2);
+
+    auto *sample = new QHBoxLayout;
+    sample->setSpacing(8);
+    m_swatch->setFixedSize(15, 15);
+    m_swatch->setAutoFillBackground(true);
+    sample->addWidget(m_swatch);
+    m_value->setObjectName(QStringLiteral("colorValue"));
+    sample->addWidget(m_value, 1);
+    layout->addLayout(sample);
+
+    hide();
+}
+
+void ColorBubble::showSample(const QPoint &pointer, const QPoint &pixel, const QImage &desktop,
+                             ColorFormat format, bool copied, const QRect &toolbar)
+{
+    const QColor color = desktop.pixelColor(pixel);
+    auto palette = m_swatch->palette();
+    if (palette.color(QPalette::Window) != color) {
+        palette.setColor(QPalette::Window, color);
+        m_swatch->setPalette(palette);
+    }
+    m_value->setText(colorValue(color, format));
+    m_coordinates->setText(tr("X %1   Y %2").arg(pixel.x()).arg(pixel.y()));
+    m_hint->setText(copied ? tr("已复制  ·  Tab 切换格式") : tr("C 拾取颜色  ·  Tab 切换格式"));
+
+    constexpr int inset = 5;
+    const QRect bounds = parentWidget()->rect().adjusted(inset, inset, -inset, -inset);
+    const QSize preferred = sizeHint();
+    resize(qMin(228, qMax(1, bounds.width())), preferred.height());
+    auto position = bubblePosition(bounds, size(), pointer, toolbar);
+    if (!position && preferred.width() < width()) {
+        resize(preferred);
+        position = bubblePosition(bounds, size(), pointer, toolbar);
+    }
+    if (!position) {
+        hide();
+        return;
+    }
+    m_magnifier->setSample(desktop, pixel);
+    move(*position);
+    show();
+}
