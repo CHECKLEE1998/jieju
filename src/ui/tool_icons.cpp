@@ -111,6 +111,13 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
         path.moveTo(3.5, 14.5);
         path.lineTo(14.5, 3.5);
         break;
+    case ToolGlyph::Arrow:
+        path.moveTo(3.5, 14.5);
+        path.lineTo(14.5, 3.5);
+        path.moveTo(8, 3.5);
+        path.lineTo(14.5, 3.5);
+        path.lineTo(14.5, 10);
+        break;
     case ToolGlyph::ExtractText:
         path.moveTo(2.7, 6);
         path.lineTo(2.7, 3);
