@@ -36,6 +36,8 @@ class StitchDialogTest : public QObject
 private slots:
     void composesInSelectionOrderWithTransparentPadding_data();
     void composesInSelectionOrderWithTransparentPadding();
+    void swapsDraggedImagesInTheOutput_data();
+    void swapsDraggedImagesInTheOutput();
     void proportionallyResizesOnlyTheFocusedImage();
     void oversizedLayoutCanBeCorrected();
     void keepsSavedImageWithinHistoryReaderLimit();
@@ -83,6 +85,51 @@ void StitchDialogTest::composesInSelectionOrderWithTransparentPadding()
     }
 }
 
+void StitchDialogTest::swapsDraggedImagesInTheOutput_data()
+{
+    QTest::addColumn<QString>("direction");
+    QTest::addColumn<QRect>("blueBounds");
+    QTest::addColumn<QRect>("redBounds");
+
+    QTest::newRow("vertical") << QStringLiteral("stitchVertical")
+                              << QRect(10, 0, 60, 40) << QRect(0, 80, 80, 40);
+    QTest::newRow("horizontal") << QStringLiteral("stitchHorizontal")
+                                << QRect(0, 0, 60, 40) << QRect(140, 0, 80, 40);
+}
+
+void StitchDialogTest::swapsDraggedImagesInTheOutput()
+{
+    QFETCH(QString, direction);
+    QFETCH(QRect, blueBounds);
+    QFETCH(QRect, redBounds);
+
+    StitchDialog dialog({solidImage(QSize(80, 40), Qt::red), solidImage(QSize(80, 40), Qt::green),
+                         solidImage(QSize(60, 40), Qt::blue)});
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    auto *option = dialog.findChild<QAbstractButton *>(direction);
+    auto *preview = dialog.findChild<QWidget *>(QStringLiteral("stitchPreview"));
+    auto *save = dialog.findChild<QPushButton *>(QStringLiteral("stitchSave"));
+    QVERIFY(option && preview && save);
+    option->click();
+
+    const QImage image = preview->grab().toImage();
+    const QRect red = colorBounds(image, qRgb(255, 0, 0));
+    const QRect blue = colorBounds(image, qRgb(0, 0, 255));
+    QVERIFY(!red.isEmpty() && !blue.isEmpty());
+    const QPoint from = (QPointF(red.center()) / image.devicePixelRatio()).toPoint();
+    const QPoint to = (QPointF(blue.center()) / image.devicePixelRatio()).toPoint();
+
+    QTest::mousePress(preview, Qt::LeftButton, {}, from);
+    QTest::mouseMove(preview, to);
+    QTest::mouseRelease(preview, Qt::LeftButton, {}, to);
+    save->click();
+
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(colorBounds(dialog.resultImage(), qRgb(0, 0, 255)), blueBounds);
+    QCOMPARE(colorBounds(dialog.resultImage(), qRgb(255, 0, 0)), redBounds);
+}
+
 void StitchDialogTest::proportionallyResizesOnlyTheFocusedImage()
 {
     StitchDialog dialog({solidImage(QSize(200, 100), Qt::red), solidImage(QSize(200, 100), Qt::green)});
@@ -108,7 +155,7 @@ void StitchDialogTest::proportionallyResizesOnlyTheFocusedImage()
     QCOMPARE(preview->grab().toImage(), baseline);
     QTest::mouseClick(preview, Qt::LeftButton, {}, imageCenter);
 
-    const QPoint corner = (QPointF(red.bottomRight()) / dpr).toPoint();
+    const QPoint corner = (QPointF(red.bottomRight()) / dpr).toPoint() + QPoint(13, 5);
     const QPoint movement = (QPointF(red.width(), red.height()) / (2 * dpr)).toPoint();
     QTest::mousePress(preview, Qt::LeftButton, {}, corner);
     QTest::mouseMove(preview, corner + movement / 2);

@@ -36,6 +36,8 @@ private slots:
     void copiesColorUnderCursor();
     void keepsColorBubbleClearOfToolbar();
     void movesAndResizesPendingSelection();
+    void entersExactSelectionSizeOnScaledScreen();
+    void drawsArrowFromFirstClickToSecondClick();
     void exposesPinActionForPendingSelection();
     void hidesBubbleUntilDragEnds();
     void drawsAnnotationsIntoConfirmation();
@@ -52,9 +54,11 @@ void SelectionOverlayTest::waitsForConfirmation()
     overlay.resize(400, 300);
     overlay.show();
     QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QApplication::clipboard()->setText(QStringLiteral("original clipboard"));
 
     dragSelection(overlay, QPoint(130, 100), QPoint(80, 60));
     QCOMPARE(captured.size(), 0);
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("original clipboard"));
     QVERIFY(overlay.isVisible());
 
     auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
@@ -65,6 +69,7 @@ void SelectionOverlayTest::waitsForConfirmation()
     const QImage crop = qvariant_cast<QImage>(captured.first().first());
     QCOMPARE(crop.size(), QSize(50, 40));
     QCOMPARE(crop.pixelColor(0, 0), QColor(Qt::green));
+    QCOMPARE(QApplication::clipboard()->image(), crop);
 }
 
 void SelectionOverlayTest::cancelsPendingSelection()
@@ -163,7 +168,7 @@ void SelectionOverlayTest::movesAndResizesPendingSelection()
 
     dragSelection(overlay, QPoint(40, 45), QPoint(150, 123));
     dragSelection(overlay, QPoint(90, 85), QPoint(120, 105));
-    dragSelection(overlay, QPoint(180, 143), QPoint(205, 148));
+    dragSelection(overlay, QPoint(192, 155), QPoint(217, 160));
     QCOMPARE(captured.size(), 0);
 
     auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
@@ -174,6 +179,65 @@ void SelectionOverlayTest::movesAndResizesPendingSelection()
     QCOMPARE(crop.size(), QSize(135, 83));
     QCOMPARE(crop.pixelColor(0, 0), QColor(Qt::yellow));
     QCOMPARE(crop.pixelColor(134, 82), QColor(Qt::red));
+}
+
+void SelectionOverlayTest::entersExactSelectionSizeOnScaledScreen()
+{
+    QImage desktop(750, 500, QImage::Format_RGB32);
+    desktop.fill(Qt::black);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop);
+    overlay.resize(600, 400);
+    overlay.show();
+    dragSelection(overlay, QPoint(91, 67), QPoint(308, 220));
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    auto *width = overlay.findChild<QSpinBox *>(QStringLiteral("selectionWidth"));
+    auto *height = overlay.findChild<QSpinBox *>(QStringLiteral("selectionHeight"));
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    QVERIFY(width && width->isVisible() && height && height->isVisible() && confirm);
+    const auto enter = [](QSpinBox *field, const QString &value) {
+        auto *editor = field->findChild<QLineEdit *>();
+        QVERIFY(editor);
+        QTest::mouseClick(editor, Qt::LeftButton);
+        editor->selectAll();
+        QTest::keyClicks(editor, value);
+        QTest::keyClick(editor, Qt::Key_Return);
+    };
+    enter(width, QStringLiteral("173"));
+    QCOMPARE(width->value(), 173);
+    enter(height, QStringLiteral("97"));
+    QCOMPARE(height->value(), 97);
+    QCOMPARE(captured.size(), 0);
+    QTest::mouseClick(confirm, Qt::LeftButton);
+    QCOMPARE(captured.size(), 1);
+    QCOMPARE(captured.first().first().value<QImage>().size(), QSize(173, 97));
+}
+
+void SelectionOverlayTest::drawsArrowFromFirstClickToSecondClick()
+{
+    QImage desktop(640, 400, QImage::Format_RGB32);
+    desktop.fill(Qt::black);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop);
+    overlay.resize(desktop.size());
+    overlay.show();
+    dragSelection(overlay, QPoint(80, 50), QPoint(490, 300));
+    auto *arrow = overlay.findChild<QPushButton *>(QStringLiteral("arrowAnnotation"));
+    auto *red = overlay.findChild<QPushButton *>(QStringLiteral("annotationRed"));
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    QVERIFY(arrow && red && confirm);
+    QTest::mouseClick(arrow, Qt::LeftButton);
+    QVERIFY(red->isVisible());
+    QTest::mouseClick(red, Qt::LeftButton);
+    QTest::mouseClick(&overlay, Qt::LeftButton, {}, QPoint(150, 140));
+    QTest::mouseClick(&overlay, Qt::LeftButton, {}, QPoint(375, 140));
+
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QTest::mouseClick(confirm, Qt::LeftButton);
+    QCOMPARE(captured.size(), 1);
+    const QImage crop = captured.first().first().value<QImage>();
+    const QColor color("#ff7d85");
+    QCOMPARE(crop.pixelColor(150, 90), color);
+    QCOMPARE(crop.pixelColor(79, 85), QColor(Qt::black));
+    QCOMPARE(crop.pixelColor(286, 85), color);
 }
 
 void SelectionOverlayTest::exposesPinActionForPendingSelection()
@@ -284,7 +348,7 @@ void SelectionOverlayTest::movesResizesAndRestylesAnAnnotation()
     dragSelection(overlay, QPoint(110, 90), QPoint(190, 150));
     QTest::mouseClick(pointer, Qt::LeftButton);
     dragSelection(overlay, QPoint(150, 120), QPoint(210, 165));
-    dragSelection(overlay, QPoint(250, 195), QPoint(290, 230));
+    dragSelection(overlay, QPoint(261, 200), QPoint(301, 235));
     QVERIFY(green->isVisible());
     QTest::mouseClick(green, Qt::LeftButton);
     width->setValue(7);
