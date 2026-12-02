@@ -16,6 +16,7 @@ target_link_libraries(capture_region PUBLIC Qt6::Gui)
 set(selection_sources
     src/capture/selection_overlay.cpp
     src/capture/selection_edit.cpp
+    src/capture/selection_size_editor.cpp
     src/capture/color_bubble.cpp
     src/capture/annotation_layer.cpp
     src/capture/annotation_options.cpp
