@@ -10,12 +10,15 @@
 #include <QScreen>
 #include <QShortcut>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QWindow>
 
+#include <cmath>
 #include <utility>
 
 namespace {
 constexpr int glowMargin = 12;
+const QSize glowPadding(2 * glowMargin, 2 * glowMargin);
 
 constexpr auto contextMenuStyle = R"(
     QMenu { color: #eeeff2; background: #202125; border: 1px solid #494b53;
@@ -25,9 +28,8 @@ constexpr auto contextMenuStyle = R"(
     QMenu::item:selected { color: #f2f3f5; background: #395578; }
 )";
 
-QRect fitOnScreen(const QRect &placement)
+QRect fitOnScreen(const QRect &placement, const QScreen *screen)
 {
-    auto *screen = QGuiApplication::screenAt(placement.topLeft());
     if (!screen) {
         screen = QGuiApplication::primaryScreen();
     }
@@ -36,13 +38,12 @@ QRect fitOnScreen(const QRect &placement)
     }
 
     const QRect area = screen->availableGeometry();
-    const QSize padding(2 * glowMargin, 2 * glowMargin);
-    const QSize available = (area.size() - padding).expandedTo(QSize(1, 1));
+    const QSize available = (area.size() - glowPadding).expandedTo(QSize(1, 1));
     QSize size = placement.size();
     if (size.width() > available.width() || size.height() > available.height()) {
         size = size.scaled(available, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
     }
-    const QSize frame = size + padding;
+    const QSize frame = size + glowPadding;
     const QPoint position(qBound(area.left(), placement.x() - glowMargin,
                                  qMax(area.left(), area.right() - frame.width() + 1)),
                           qBound(area.top(), placement.y() - glowMargin,
@@ -80,12 +81,12 @@ PinnedImage::PinnedImage(QImage image, const QRect &placement)
 {
     setWindowTitle(tr("桌面贴图"));
     setAccessibleName(windowTitle());
-    setToolTip(tr("拖动移动贴图，右键可提取文字或关闭"));
+    setToolTip(tr("滚轮缩放 · 拖动移动 · 右键菜单"));
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_QuitOnClose, false);
     setAttribute(Qt::WA_TranslucentBackground);
-    setGeometry(fitOnScreen(placement));
+    setGeometry(fitOnScreen(placement, QGuiApplication::screenAt(placement.topLeft())));
     setCursor(Qt::OpenHandCursor);
     setFocusPolicy(Qt::StrongFocus);
     m_contextMenu->setWindowFlags(Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
@@ -183,4 +184,36 @@ void PinnedImage::mouseMoveEvent(QMouseEvent *event)
     if (m_manualMove && (event->buttons() & Qt::LeftButton)) {
         move(event->globalPosition().toPoint() - m_dragOffset);
     }
+}
+
+void PinnedImage::wheelEvent(QWheelEvent *event)
+{
+    const qreal steps = !event->pixelDelta().isNull() ? event->pixelDelta().y() / 80.0
+                                                     : event->angleDelta().y() / 120.0;
+    const QRect content = geometry().adjusted(glowMargin, glowMargin, -glowMargin, -glowMargin);
+    const QPointF pointer = event->globalPosition();
+    const QScreen *display = QGuiApplication::screenAt(pointer.toPoint());
+    if (!display) {
+        display = screen();
+    }
+    if (steps == 0 || m_image.isNull() || content.isEmpty() || !display) {
+        event->ignore();
+        return;
+    }
+
+    const QSizeF original(m_image.size());
+    const QSize available = (display->availableGeometry().size() - glowPadding).expandedTo(QSize(1, 1));
+    const qreal longSide = qMax(original.width(), original.height());
+    const qreal current = qMax(content.width(), content.height()) / longSide;
+    const qreal maximum = qMin(available.width() / original.width(), available.height() / original.height());
+    const qreal minimum = qMin(maximum, qMin(qreal(0.25), 32.0 / longSide));
+    const qreal next = qBound(minimum, current * std::pow(1.2, steps), maximum);
+    const QSize target = (original * next).toSize().expandedTo(QSize(1, 1));
+    if (target != content.size()) {
+        const QPointF offset = pointer - content.topLeft();
+        const QPointF scaledOffset(offset.x() * target.width() / content.width(),
+                                   offset.y() * target.height() / content.height());
+        setGeometry(fitOnScreen(QRect((pointer - scaledOffset).toPoint(), target), display));
+    }
+    event->accept();
 }
