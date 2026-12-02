@@ -1,0 +1,71 @@
+#pragma once
+
+#include "history/capture_history.h"
+#include "capture/desktop_capture.h"
+#include "pins/pinned_images.h"
+#include "settings/global_capture_shortcut.h"
+
+#include <QWidget>
+
+class ImagePreview;
+class QFrame;
+class QKeySequence;
+class QLabel;
+class QListView;
+class QPushButton;
+class QShortcut;
+
+class MainWindow final : public QWidget
+{
+    Q_OBJECT
+
+public:
+    MainWindow();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+
+private:
+    enum class CaptureOrigin { Home, Minimized, Tray };
+
+    void setupTray();
+    void showHome();
+    void startCapture();
+    void restoreWindow(const QString &status = {});
+    void cancelCapture();
+    void showCapture(const QImage &image);
+    void stitchHistory(const QModelIndexList &entries);
+    void loadHistoryEntry(const QModelIndex &index);
+    void setPreview(const QImage &image);
+    void pinCapture(const QImage &image, const QRect &geometry);
+    void pinHistoryImage(const QImage &image);
+    void openSettings();
+    void loadCaptureShortcut();
+    QString saveCaptureShortcut(const QKeySequence &shortcut);
+    void setCaptureShortcut(const QKeySequence &shortcut);
+    void setStatus(const QString &message, const QString &details = {});
+    void copyImage();
+    void saveImage();
+
+    DesktopCapture m_capture;
+    CaptureHistory m_history;
+    GlobalCaptureShortcut m_globalShortcut;
+    PinnedImages m_pins;
+    QPersistentModelIndex m_previewEntry;
+    QListView *m_historyView;
+    ImagePreview *m_preview;
+    QFrame *m_previewPanel;
+    QWidget *m_outputActions;
+    QPushButton *m_stitchButton;
+    QLabel *m_dimensions;
+    QLabel *m_status;
+    QLabel *m_shortcutLabel;
+    QShortcut *m_captureShortcut;
+    QString m_saveDirectory;
+    bool m_acrylic;
+    bool m_capturing = false;
+    bool m_quitting = false;
+    CaptureOrigin m_captureOrigin = CaptureOrigin::Home;
+};
