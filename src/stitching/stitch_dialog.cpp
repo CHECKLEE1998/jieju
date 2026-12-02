@@ -1,0 +1,432 @@
+#include "stitch_dialog.h"
+
+#include <QDialogButtonBox>
+#include <QHBoxLayout>
+#include <QImageReader>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QVBoxLayout>
+
+#include <array>
+#include <optional>
+
+namespace {
+// 画布需留在 Qt 光栅引擎的坐标范围内，且最多占用 256 MiB。
+constexpr int maxSide = 32000;
+constexpr qint64 maxPixels = 64LL * 1024 * 1024;
+constexpr int previewMargin = 24;
+constexpr int handleRadius = 4;
+constexpr int handleHitRadius = 9;
+
+qint64 outputPixelLimit()
+{
+    const int readerLimit = QImageReader::allocationLimit();
+    return readerLimit > 0 ? qMin(maxPixels, qint64(readerLimit) * 1024 * 1024 / 4) : maxPixels;
+}
+
+std::array<QPointF, 4> corners(const QRectF &rect)
+{
+    return {rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()};
+}
+
+Qt::CursorShape handleCursor(int corner)
+{
+    return corner % 2 == 0 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor;
+}
+
+QPixmap transparencyTile()
+{
+    QPixmap tile(16, 16);
+    tile.fill(QColor("#303137"));
+    QPainter painter(&tile);
+    const QColor alternate("#393b42");
+    painter.fillRect(0, 0, 8, 8, alternate);
+    painter.fillRect(8, 8, 8, 8, alternate);
+    painter.end();
+    return tile;
+}
+}
+
+class StitchDialog::Preview final : public QWidget
+{
+public:
+    Preview(const QList<QImage> &images, StitchDialog *dialog)
+        : QWidget(dialog), m_dialog(dialog), m_tile(transparencyTile()), m_inputValid(images.size() >= 2)
+    {
+        setObjectName(QStringLiteral("stitchPreview"));
+        setAccessibleName(StitchDialog::tr("拼接预览"));
+        setAccessibleDescription(StitchDialog::tr("点选截图后，拖动四角可等比调整大小。"));
+        setMouseTracking(true);
+        setMinimumSize(320, 220);
+
+        m_items.reserve(images.size());
+        for (const QImage &image : images) {
+            if (image.isNull()) {
+                m_inputValid = false;
+            } else {
+                m_items.append(Item{image, image.size(), {}});
+            }
+        }
+        updateLayout();
+    }
+
+    void setVertical(bool vertical)
+    {
+        clearSelection();
+        m_vertical = vertical;
+        updateLayout();
+        m_dialog->refreshSummary();
+    }
+
+    bool inputValid() const { return m_inputValid; }
+    qint64 outputWidth() const { return m_width; }
+    qint64 outputHeight() const { return m_height; }
+
+    bool fitsOutputLimits() const
+    {
+        return m_width <= maxSide && m_height <= maxSide && m_width * m_height <= outputPixelLimit();
+    }
+
+    QImage compose() const
+    {
+        QImage result(int(m_width), int(m_height), QImage::Format_ARGB32_Premultiplied);
+        if (result.isNull()) {
+            return {};
+        }
+        result.fill(Qt::transparent);
+        QPainter painter;
+        if (!painter.begin(&result)) {
+            return {};
+        }
+        drawImages(painter, QTransform());
+        painter.end();
+        return result;
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::NonClientAreaMouseButtonPress) {
+            clearSelection();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath panel;
+        panel.addRoundedRect(QRectF(rect()), 11, 11);
+        painter.fillPath(panel, palette().base());
+        if (m_items.isEmpty()) {
+            return;
+        }
+
+        const QTransform transform = previewTransform();
+        const QRectF bounds = transform.mapRect(QRectF(0, 0, m_width, m_height));
+        painter.fillRect(bounds.adjusted(-1, -1, 1, 1), QColor("#666872"));
+        painter.drawTiledPixmap(bounds, m_tile);
+        drawImages(painter, transform);
+
+        if (m_selected < 0) {
+            return;
+        }
+        const QRectF selected = transform.mapRect(m_items.at(m_selected).placement);
+        const QColor accent("#86b7ff");
+        painter.setPen(QPen(accent, 2));
+        painter.drawRect(selected);
+        painter.setPen(QColor("#253b59"));
+        painter.setBrush(accent);
+        for (const QPointF &corner : corners(selected)) {
+            painter.drawRoundedRect(QRectF(corner.x() - handleRadius, corner.y() - handleRadius,
+                                           2 * handleRadius, 2 * handleRadius), 2, 2);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() != Qt::LeftButton) {
+            QWidget::mousePressEvent(event);
+            return;
+        }
+
+        const QTransform transform = previewTransform();
+        const QPointF point = event->position();
+        const int handle = handleAt(point, transform);
+        if (handle >= 0) {
+            const Item &item = m_items.at(m_selected);
+            const auto points = corners(transform.mapRect(item.placement));
+            m_drag = Drag{point, points[handle] - points[(handle + 2) % points.size()],
+                          item.scale, handleCursor(handle)};
+            setCursor(m_drag->cursor);
+        } else {
+            m_selected = imageAt(point, transform);
+            update();
+        }
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (m_drag) {
+            resizeSelected(event->position());
+        } else {
+            updateCursor(event->position());
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (m_drag && event->button() == Qt::LeftButton) {
+            resizeSelected(event->position());
+            m_drag.reset();
+            updateCursor(event->position());
+        }
+        QWidget::mouseReleaseEvent(event);
+    }
+
+private:
+    struct Item {
+        QImage image;
+        QSize size;
+        QRectF placement;
+        qreal scale = 1;
+    };
+
+    struct Drag {
+        QPointF start;
+        QPointF diagonal;
+        qreal scale;
+        Qt::CursorShape cursor;
+    };
+
+    void clearSelection()
+    {
+        if (m_selected >= 0) {
+            m_selected = -1;
+            m_drag.reset();
+            unsetCursor();
+            update();
+        }
+    }
+
+    void updateLayout()
+    {
+        int across = 0;
+        for (const Item &item : m_items) {
+            across = qMax(across, m_vertical ? item.size.width() : item.size.height());
+        }
+
+        qint64 along = 0;
+        for (Item &item : m_items) {
+            const int width = item.size.width();
+            const int height = item.size.height();
+            if (m_vertical) {
+                item.placement = QRectF((across - width) / 2, along, width, height);
+                along += height;
+            } else {
+                item.placement = QRectF(along, (across - height) / 2, width, height);
+                along += width;
+            }
+        }
+        m_width = m_vertical ? across : along;
+        m_height = m_vertical ? along : across;
+        update();
+    }
+
+    void drawImages(QPainter &painter, const QTransform &transform) const
+    {
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        for (const Item &item : m_items) {
+            painter.drawImage(transform.mapRect(item.placement), item.image, QRectF(item.image.rect()));
+        }
+    }
+
+    QTransform previewTransform() const
+    {
+        if (!m_width || !m_height) {
+            return {};
+        }
+        const QRectF available = QRectF(rect()).adjusted(previewMargin, previewMargin,
+                                                        -previewMargin, -previewMargin);
+        const qreal fit = qMin(available.width() / m_width, available.height() / m_height);
+        QTransform transform;
+        transform.translate((width() - m_width * fit) / 2, (height() - m_height * fit) / 2);
+        transform.scale(fit, fit);
+        return transform;
+    }
+
+    qsizetype imageAt(const QPointF &point, const QTransform &transform) const
+    {
+        for (qsizetype i = 0; i < m_items.size(); ++i) {
+            if (transform.mapRect(m_items.at(i).placement).contains(point)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    int handleAt(const QPointF &point, const QTransform &transform) const
+    {
+        if (m_selected < 0) {
+            return -1;
+        }
+        const auto points = corners(transform.mapRect(m_items.at(m_selected).placement));
+        int closest = -1;
+        qreal distance = handleHitRadius * handleHitRadius;
+        for (int i = 0; i < int(points.size()); ++i) {
+            const QPointF delta = point - points[i];
+            const qreal squared = QPointF::dotProduct(delta, delta);
+            if (squared <= distance) {
+                closest = i;
+                distance = squared;
+            }
+        }
+        return closest;
+    }
+
+    void updateCursor(const QPointF &point)
+    {
+        const QTransform transform = previewTransform();
+        const int handle = handleAt(point, transform);
+        if (handle >= 0) {
+            setCursor(handleCursor(handle));
+        } else if (imageAt(point, transform) >= 0) {
+            setCursor(Qt::PointingHandCursor);
+        } else {
+            unsetCursor();
+        }
+    }
+
+    void resizeSelected(const QPointF &point)
+    {
+        Item &item = m_items[m_selected];
+        const int edge = qMax(item.image.width(), item.image.height());
+        const QPointF delta = point - m_drag->start;
+        const QPointF diagonal = m_drag->diagonal;
+        // 用按下时的对角线计算位移比例，预览重新适配时不会改变拖动灵敏度。
+        const qreal resize = 1 + QPointF::dotProduct(delta, diagonal) / QPointF::dotProduct(diagonal, diagonal);
+        item.scale = qBound(1.0 / edge, m_drag->scale * resize, qMax(1.0, qreal(maxSide) / edge));
+        const QSize size = (item.image.size() * item.scale).expandedTo(QSize(1, 1));
+        if (size != item.size) {
+            item.size = size;
+            updateLayout();
+            m_dialog->refreshSummary();
+        }
+    }
+
+    StitchDialog *m_dialog;
+    QList<Item> m_items;
+    QPixmap m_tile;
+    bool m_inputValid;
+    bool m_vertical = true;
+    qint64 m_width = 0;
+    qint64 m_height = 0;
+    qsizetype m_selected = -1;
+    std::optional<Drag> m_drag;
+};
+
+StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
+    : QDialog(parent), m_preview(new Preview(images, this)), m_dimensions(new QLabel(this)),
+      m_error(new QLabel(this)), m_save(nullptr)
+{
+    setObjectName(QStringLiteral("stitchDialog"));
+    setWindowTitle(tr("拼接截图"));
+    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    setWindowModality(Qt::WindowModal);
+    resize(720, 540);
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(20, 18, 20, 18);
+    layout->setSpacing(12);
+
+    auto *directions = new QHBoxLayout;
+    auto *horizontal = new QRadioButton(tr("横向"), this);
+    auto *vertical = new QRadioButton(tr("纵向"), this);
+    horizontal->setObjectName(QStringLiteral("stitchHorizontal"));
+    vertical->setObjectName(QStringLiteral("stitchVertical"));
+    vertical->setChecked(true);
+    directions->addWidget(horizontal);
+    directions->addWidget(vertical);
+    directions->addStretch();
+    m_dimensions->setObjectName(QStringLiteral("stitchDimensions"));
+    m_dimensions->setForegroundRole(QPalette::PlaceholderText);
+    directions->addWidget(m_dimensions);
+    layout->addLayout(directions);
+    layout->addWidget(m_preview, 1);
+
+    m_error->setObjectName(QStringLiteral("stitchError"));
+    m_error->setStyleSheet(QStringLiteral("color: #ffc2bc;"));
+    m_error->setWordWrap(true);
+    layout->addWidget(m_error);
+
+    auto *actions = new QDialogButtonBox(QDialogButtonBox::Cancel | QDialogButtonBox::Save, this);
+    auto *cancel = actions->button(QDialogButtonBox::Cancel);
+    cancel->setText(tr("取消"));
+    cancel->setObjectName(QStringLiteral("stitchCancel"));
+    m_save = actions->button(QDialogButtonBox::Save);
+    m_save->setText(tr("保存到历史"));
+    m_save->setObjectName(QStringLiteral("stitchSave"));
+    m_save->setDefault(true);
+    m_save->setStyleSheet(QStringLiteral(R"(
+        QPushButton#stitchSave { background: #385987; border-color: #618bbf; font-weight: 600; }
+        QPushButton#stitchSave:hover { background: #41669a; }
+        QPushButton#stitchSave:pressed { background: #324f79; }
+        QPushButton#stitchSave:focus { border-color: #86b7ff; }
+        QPushButton#stitchSave:disabled { color: #888b94; background: #2d3037; border-color: #464953; }
+    )"));
+    layout->addWidget(actions);
+
+    connect(vertical, &QRadioButton::toggled, this, [this](bool checked) { m_preview->setVertical(checked); });
+    connect(actions, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(actions, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    for (auto *widget : findChildren<QWidget *>()) {
+        if (widget != m_preview) {
+            widget->installEventFilter(m_preview);
+        }
+    }
+    installEventFilter(m_preview);
+    refreshSummary();
+}
+
+const QImage &StitchDialog::resultImage() const
+{
+    return m_result;
+}
+
+void StitchDialog::done(int result)
+{
+    if (result == Accepted) {
+        if (!m_preview->inputValid() || !m_preview->fitsOutputLimits()) {
+            return;
+        }
+        m_result = m_preview->compose();
+        if (m_result.isNull()) {
+            m_error->setText(tr("无法生成拼接图片，请缩小截图后重试。"));
+            m_error->show();
+            return;
+        }
+    }
+    QDialog::done(result);
+}
+
+void StitchDialog::refreshSummary()
+{
+    QString error;
+    if (!m_preview->inputValid()) {
+        error = tr("请重新选择至少两张截图，并确认每张截图都能打开。");
+    } else if (!m_preview->fitsOutputLimits()) {
+        error = tr("拼接图片过大，请缩小截图或切换拼接方向。");
+    }
+
+    m_dimensions->setText(m_preview->inputValid()
+        ? tr("%1 × %2 像素").arg(m_preview->outputWidth()).arg(m_preview->outputHeight()) : QString());
+    m_error->setText(error);
+    m_error->setVisible(!error.isEmpty());
+    m_save->setEnabled(error.isEmpty());
+}
