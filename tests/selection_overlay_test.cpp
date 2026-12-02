@@ -45,6 +45,7 @@ private slots:
     void movesResizesAndRestylesAnAnnotation();
     void highlightsAndSelectsTheTopWindow();
     void showsToolNameOnHover();
+    void slidesToolbarHighlightAfterDwell();
     void deletesOnlyTheSelectedAnnotation();
 };
 
@@ -406,6 +407,46 @@ void SelectionOverlayTest::showsToolNameOnHover()
     QEvent leave(QEvent::Leave);
     QApplication::sendEvent(button, &leave);
     QVERIFY(!hint->isVisible());
+}
+
+void SelectionOverlayTest::slidesToolbarHighlightAfterDwell()
+{
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(760, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(100, 60), QPoint(600, 270));
+    auto *toolbar = overlay.findChild<QWidget *>("selectionTools");
+    auto *first = overlay.findChild<QPushButton *>("pointerAnnotation");
+    auto *second = overlay.findChild<QPushButton *>("textAnnotation");
+    QVERIFY(toolbar && first && second);
+    QCOMPARE(first->size(), QSize(42, 45));
+    const auto enter = [&overlay](QPushButton *button) {
+        const QPoint center = button->rect().center();
+        QEnterEvent event(center, button->mapTo(&overlay, center), button->mapToGlobal(center));
+        QApplication::sendEvent(button, &event);
+    };
+    const QPoint beforePoint = first->geometry().center() - QPoint(16, 0);
+    const QPoint afterPoint = second->geometry().center() + QPoint(16, 0);
+    const QPoint gap((first->geometry().right() + second->geometry().left()) / 2, beforePoint.y());
+    const auto sample = [toolbar](const QPoint &point) {
+        const QPixmap image = toolbar->grab();
+        return image.toImage().pixelColor((QPointF(point) * image.devicePixelRatio()).toPoint());
+    };
+    const QColor idleFirst = sample(beforePoint);
+    const QColor idleSecond = sample(afterPoint);
+    const QColor idleGap = sample(gap);
+    enter(first);
+    const QColor highlighted = sample(beforePoint);
+    QVERIFY(highlighted != idleFirst);
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(first, &leave);
+    enter(second);
+    QTest::qWait(35);
+    QCOMPARE(sample(beforePoint), highlighted);
+    QCOMPARE(sample(afterPoint), idleSecond);
+    QTRY_VERIFY_WITH_TIMEOUT(sample(gap) != idleGap, 850);
+    QTRY_COMPARE_WITH_TIMEOUT(sample(beforePoint), idleFirst, 1000);
+    QTRY_VERIFY_WITH_TIMEOUT(sample(afterPoint) != idleSecond, 1000);
 }
 
 void SelectionOverlayTest::deletesOnlyTheSelectedAnnotation()
