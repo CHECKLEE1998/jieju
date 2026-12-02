@@ -1,5 +1,6 @@
 #include "pinned_image.h"
 #include "capture/text_recognition_panel.h"
+#include "ui/tool_icons.h"
 
 #include <QContextMenuEvent>
 #include <QDialog>
@@ -7,6 +8,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPushButton>
 #include <QScreen>
 #include <QShortcut>
 #include <QVBoxLayout>
@@ -77,7 +79,8 @@ QRect recognitionGeometry(const QRect &pin, const QScreen *screen)
 PinnedImage::PinnedImage(QImage image, const QRect &placement)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       m_image(std::move(image)),
-      m_contextMenu(new QMenu(this))
+      m_contextMenu(new QMenu(this)),
+      m_closeButton(new QPushButton(toolIcon(ToolGlyph::Cancel, QColor("#f7f7fa"), 15), QString(), this))
 {
     setWindowTitle(tr("桌面贴图"));
     setAccessibleName(windowTitle());
@@ -86,15 +89,50 @@ PinnedImage::PinnedImage(QImage image, const QRect &placement)
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_QuitOnClose, false);
     setAttribute(Qt::WA_TranslucentBackground);
-    setGeometry(fitOnScreen(placement, QGuiApplication::screenAt(placement.topLeft())));
     setCursor(Qt::OpenHandCursor);
     setFocusPolicy(Qt::StrongFocus);
+    m_closeButton->setObjectName(QStringLiteral("pinClose"));
+    m_closeButton->setAccessibleName(tr("关闭贴图"));
+    m_closeButton->setToolTip(m_closeButton->accessibleName());
+    m_closeButton->setFixedSize(28, 28);
+    m_closeButton->setIconSize(QSize(15, 15));
+    m_closeButton->setCursor(Qt::PointingHandCursor);
+    m_closeButton->setFocusPolicy(Qt::NoFocus);
+    m_closeButton->setStyleSheet(QStringLiteral(R"(
+        QPushButton#pinClose { background: rgba(24, 25, 30, 218); border: 1px solid rgba(239, 243, 250, 110);
+                               border-radius: 9px; padding: 0; }
+        QPushButton#pinClose:hover { background: #E81123; border-color: #E81123; }
+        QPushButton#pinClose:pressed { background: #c50f1f; }
+    )"));
+    m_closeButton->hide();
+    connect(m_closeButton, &QPushButton::clicked, this, &QWidget::close);
+    setGeometry(fitOnScreen(placement, QGuiApplication::screenAt(placement.topLeft())));
     m_contextMenu->setWindowFlags(Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     m_contextMenu->setAttribute(Qt::WA_TranslucentBackground);
     m_contextMenu->setStyleSheet(QString::fromUtf8(contextMenuStyle));
     m_contextMenu->addAction(tr("提取文字"), this, &PinnedImage::showRecognition);
     m_contextMenu->addAction(tr("关闭贴图"), this, &QWidget::close);
     new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
+}
+
+void PinnedImage::enterEvent(QEnterEvent *event)
+{
+    QWidget::enterEvent(event);
+    m_closeButton->show();
+}
+
+void PinnedImage::leaveEvent(QEvent *event)
+{
+    QWidget::leaveEvent(event);
+    m_closeButton->hide();
+}
+
+void PinnedImage::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    constexpr int inset = glowMargin + 4;
+    m_closeButton->move(qMax(0, width() - m_closeButton->width() - inset),
+                        qBound(0, inset, qMax(0, height() - m_closeButton->height())));
 }
 
 void PinnedImage::contextMenuEvent(QContextMenuEvent *event)
