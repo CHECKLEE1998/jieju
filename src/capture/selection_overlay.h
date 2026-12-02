@@ -12,14 +12,13 @@
 
 class QScreen;
 class QButtonGroup;
-class QFrame;
-class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPainter;
 class QPushButton;
 class AnnotationOptions;
 class SelectionSizeEditor;
+class SelectionToolbar;
 class TextRecognitionPanel;
 
 class SelectionOverlay final : public QWidget
@@ -78,8 +77,7 @@ private:
 
     QImage m_desktop;
     QImage m_toolbarBackdrop;
-    QFrame *m_toolbar;
-    QHBoxLayout *m_toolRow;
+    SelectionToolbar *m_toolbar;
     QLabel *m_toolHint;
     SelectionSizeEditor *m_sizeEditor;
     QPushButton *m_hoveredTool = nullptr;

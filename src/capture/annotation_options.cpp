@@ -44,7 +44,7 @@ AnnotationOptions::AnnotationOptions(QWidget *parent)
         button->setAccessibleName(labels[i]);
         button->setToolTip(labels[i]);
         button->setCheckable(true);
-        button->setFixedSize(25, 25);
+        button->setFixedSize(33, 33);
         button->setCursor(Qt::PointingHandCursor);
         button->setStyleSheet(QStringLiteral("QPushButton { background-color: %1; }"
                                              "QPushButton:hover { background-color: %1; }").arg(annotationColors[i].name()));
@@ -55,13 +55,13 @@ AnnotationOptions::AnnotationOptions(QWidget *parent)
     m_size->setObjectName(QStringLiteral("annotationTextSize"));
     m_size->setAccessibleName(m_sizeLabel->text());
     m_size->setRange(10, 96);
-    m_size->setFixedSize(59, 27);
+    m_size->setFixedSize(68, 35);
     m_size->setKeyboardTracking(false);
     m_stroke->setObjectName(QStringLiteral("annotationStroke"));
     auto *strokeLabel = new QLabel(tr("粗细"), this);
     m_stroke->setAccessibleName(strokeLabel->text());
     m_stroke->setRange(1, 18);
-    m_stroke->setFixedSize(59, 27);
+    m_stroke->setFixedSize(68, 35);
     m_stroke->setKeyboardTracking(false);
     layout->addWidget(m_sizeLabel);
     layout->addWidget(m_size);
