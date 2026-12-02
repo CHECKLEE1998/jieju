@@ -71,7 +71,7 @@ bool handleCustomWindowFrame(const void *message, qintptr *result)
     if (native.message == WM_NCHITTEST) {
         RECT window{};
         if (!IsZoomed(native.hwnd) && GetWindowRect(native.hwnd, &window)) {
-            const LONG margin = MulDiv(6, GetDpiForWindow(native.hwnd), 96);
+            const LONG margin = MulDiv(14, GetDpiForWindow(native.hwnd), 96);
             const LONG x = GET_X_LPARAM(native.lParam);
             const LONG y = GET_Y_LPARAM(native.lParam);
             const int column = x < window.left + margin ? 0 : (x >= window.right - margin ? 2 : 1);

@@ -1,4 +1,5 @@
 #include "annotation_layer.h"
+#include "ui/resize_handles.h"
 
 #include <QFontMetricsF>
 #include <QLineF>
@@ -9,6 +10,11 @@
 
 namespace {
 constexpr qreal hitMargin = 6;
+
+bool usesEndpoints(AnnotationTool tool)
+{
+    return tool == AnnotationTool::Line || tool == AnnotationTool::Arrow;
+}
 
 QPointF boundedPoint(const QPointF &point, const QRectF &bounds)
 {
@@ -36,12 +42,17 @@ void AnnotationLayer::finish(const QPointF &position)
 {
     move(position);
     const QLineF span(m_draft->start, m_draft->end);
-    const bool valid = m_draft->tool == AnnotationTool::Line
+    const bool valid = usesEndpoints(m_draft->tool)
         ? span.length() >= 2
         : qAbs(span.dx()) >= 2 && qAbs(span.dy()) >= 2;
     if (valid) {
         m_marks.append(*m_draft);
     }
+    m_draft.reset();
+}
+
+void AnnotationLayer::cancelDrawing()
+{
     m_draft.reset();
 }
 
@@ -92,7 +103,7 @@ void AnnotationLayer::edit(const QPointF &position, const QRectF &limits, bool c
         const QPointF span = boundedPoint(box.bottomRight() + delta, limits) - box.topLeft();
         const qreal factor = QPointF::dotProduct(span, diagonal) / QPointF::dotProduct(diagonal, diagonal);
         mark.style.textSize = qBound(10, qRound(mark.style.textSize * factor), 96);
-    } else if (mark.tool == AnnotationTool::Line) {
+    } else if (usesEndpoints(mark.tool)) {
         const QPointF fixed = edit.handle == Handle::Start ? mark.end : mark.start;
         QPointF &endpoint = edit.handle == Handle::Start ? mark.start : mark.end;
         const QPointF target = boundedPoint(endpoint + delta, limits);
@@ -173,7 +184,7 @@ void AnnotationLayer::clear()
 {
     deselect();
     m_marks.clear();
-    m_draft.reset();
+    cancelDrawing();
 }
 
 bool AnnotationLayer::drawing() const
@@ -209,27 +220,24 @@ void AnnotationLayer::paintSelection(QPainter &painter) const
     }
     const Mark &mark = m_marks.at(m_selected);
     const QColor accent("#b6d2ff");
-    if (mark.tool != AnnotationTool::Line) {
-        painter.setPen(QPen(accent, 1, Qt::DashLine));
+    if (!usesEndpoints(mark.tool)) {
+        painter.setPen(QPen(accent, ResizeHandles::frameWidth, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(markBounds(mark));
     }
     for (const auto &handle : handles(mark)) {
-        const QRectF knob(handle.second - QPointF(3.5, 3.5), QSizeF(7, 7));
-        painter.fillRect(knob, accent);
-        painter.setPen(QColor("#202125"));
-        painter.drawRect(knob);
+        ResizeHandles::paint(painter, handle.second, accent);
     }
 }
 
 AnnotationLayer::Handles AnnotationLayer::handles(const Mark &mark) const
 {
+    if (usesEndpoints(mark.tool)) {
+        return {{Handle::Start, mark.start}, {Handle::End, mark.end}};
+    }
     const QRectF box = markBounds(mark);
     if (mark.tool == AnnotationTool::Text) {
         return {{Handle::BottomRight, box.bottomRight()}};
-    }
-    if (mark.tool == AnnotationTool::Line) {
-        return {{Handle::Start, mark.start}, {Handle::End, mark.end}};
     }
     return {{Handle::TopLeft, box.topLeft()}, {Handle::TopRight, box.topRight()},
             {Handle::BottomLeft, box.bottomLeft()}, {Handle::BottomRight, box.bottomRight()}};
@@ -237,14 +245,18 @@ AnnotationLayer::Handles AnnotationLayer::handles(const Mark &mark) const
 
 AnnotationLayer::Handle AnnotationLayer::handleAt(const QPointF &position) const
 {
+    Handle closest = Handle::None;
+    qreal nearestDistance = ResizeHandles::hitRadius;
     if (m_selected >= 0) {
         for (const auto &[handle, point] : handles(m_marks.at(m_selected))) {
-            if (QLineF(position, point).length() <= hitMargin) {
-                return handle;
+            const qreal distance = QLineF(position, point).length();
+            if (distance <= nearestDistance) {
+                closest = handle;
+                nearestDistance = distance;
             }
         }
     }
-    return Handle::None;
+    return closest;
 }
 
 qsizetype AnnotationLayer::markAt(const QPointF &position) const
@@ -274,6 +286,9 @@ QRectF AnnotationLayer::markBounds(const Mark &mark) const
         const QFontMetricsF metrics(textFont(mark));
         return QRectF(mark.start, QSizeF(metrics.horizontalAdvance(mark.text), metrics.height()));
     }
+    if (mark.tool == AnnotationTool::Arrow) {
+        return markPath(mark).boundingRect();
+    }
     return QRectF(mark.start, mark.end).normalized();
 }
 
@@ -301,9 +316,22 @@ QPainterPath AnnotationLayer::markPath(const Mark &mark) const
         path.addEllipse(markBounds(mark));
         break;
     case AnnotationTool::Line:
+    case AnnotationTool::Arrow: {
         path.moveTo(mark.start);
         path.lineTo(mark.end);
+        const QLineF shaft(mark.start, mark.end);
+        const qreal length = shaft.length();
+        if (mark.tool == AnnotationTool::Arrow && length >= 2) {
+            const QPointF direction = (mark.end - mark.start) / length;
+            const qreal headLength = qMin(length * 0.55, qMax(12.0, mark.style.stroke * 3.0));
+            const QPointF base = mark.end - direction * headLength;
+            const QPointF wing = QPointF(-direction.y(), direction.x()) * (headLength * 0.55);
+            path.moveTo(base + wing);
+            path.lineTo(mark.end);
+            path.lineTo(base - wing);
+        }
         break;
+    }
     case AnnotationTool::None:
         break;
     }

@@ -1,0 +1,42 @@
+#pragma once
+
+#include <QFrame>
+#include <QList>
+#include <QPointer>
+#include <QRectF>
+#include <QTimer>
+#include <QVariantAnimation>
+
+class QGridLayout;
+class QPushButton;
+
+class SelectionToolbar final : public QFrame
+{
+public:
+    static constexpr int iconSize = 25;
+    static constexpr int cornerRadius = 13;
+
+    explicit SelectionToolbar(QWidget *parent);
+    void addButton(QPushButton *button);
+    void setOptions(QWidget *options);
+    void fitWidth(int available);
+    void hover(QPushButton *button);
+    void clearHover();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    void moveHighlight();
+    QRectF highlightBounds() const;
+
+    QGridLayout *m_grid;
+    QList<QPushButton *> m_buttons;
+    QPointer<QPushButton> m_pending;
+    QTimer m_delay;
+    QVariantAnimation m_motion;
+    QRectF m_from;
+    QRectF m_to;
+    qreal m_progress = 1;
+    int m_columns = 0;
+};

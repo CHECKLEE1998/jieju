@@ -1,5 +1,7 @@
 #include "stitch_dialog.h"
+#include "ui/resize_handles.h"
 
+#include <QApplication>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QImageReader>
@@ -19,8 +21,6 @@ namespace {
 constexpr int maxSide = 32000;
 constexpr qint64 maxPixels = 64LL * 1024 * 1024;
 constexpr int previewMargin = 24;
-constexpr int handleRadius = 4;
-constexpr int handleHitRadius = 9;
 
 qint64 outputPixelLimit()
 {
@@ -59,7 +59,8 @@ public:
     {
         setObjectName(QStringLiteral("stitchPreview"));
         setAccessibleName(StitchDialog::tr("拼接预览"));
-        setAccessibleDescription(StitchDialog::tr("点选截图后，拖动四角可等比调整大小。"));
+        setToolTip(StitchDialog::tr("拖到另一张图上交换位置 · 拖动四角调整大小"));
+        setAccessibleDescription(toolTip());
         setMouseTracking(true);
         setMinimumSize(320, 220);
 
@@ -138,13 +139,16 @@ protected:
         }
         const QRectF selected = transform.mapRect(m_items.at(m_selected).placement);
         const QColor accent("#86b7ff");
-        painter.setPen(QPen(accent, 2));
+        if (m_swapTarget >= 0) {
+            const QRectF target = transform.mapRect(m_items.at(m_swapTarget).placement);
+            painter.fillRect(target, QColor(134, 183, 255, 50));
+            painter.setPen(QPen(accent, 2, Qt::DashLine));
+            painter.drawRect(target);
+        }
+        painter.setPen(QPen(accent, ResizeHandles::frameWidth + 1));
         painter.drawRect(selected);
-        painter.setPen(QColor("#253b59"));
-        painter.setBrush(accent);
         for (const QPointF &corner : corners(selected)) {
-            painter.drawRoundedRect(QRectF(corner.x() - handleRadius, corner.y() - handleRadius,
-                                           2 * handleRadius, 2 * handleRadius), 2, 2);
+            ResizeHandles::paint(painter, corner, accent);
         }
     }
 
@@ -155,6 +159,8 @@ protected:
             return;
         }
 
+        m_reorderStart.reset();
+        m_swapTarget = -1;
         const QTransform transform = previewTransform();
         const QPointF point = event->position();
         const int handle = handleAt(point, transform);
@@ -166,6 +172,10 @@ protected:
             setCursor(m_drag->cursor);
         } else {
             m_selected = imageAt(point, transform);
+            if (m_selected >= 0) {
+                m_reorderStart = point;
+            }
+            updateCursor(point);
             update();
         }
         event->accept();
@@ -176,16 +186,36 @@ protected:
         if (m_drag) {
             resizeSelected(event->position());
         } else {
-            updateCursor(event->position());
+            const QPointF point = event->position();
+            const qsizetype target = swapTargetAt(point);
+            if (target != m_swapTarget) {
+                m_swapTarget = target;
+                update();
+            }
+            updateCursor(point);
         }
     }
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
-        if (m_drag && event->button() == Qt::LeftButton) {
-            resizeSelected(event->position());
-            m_drag.reset();
-            updateCursor(event->position());
+        if (event->button() == Qt::LeftButton) {
+            const QPointF point = event->position();
+            if (m_drag) {
+                resizeSelected(point);
+                m_drag.reset();
+            } else if (m_reorderStart) {
+                const qsizetype target = swapTargetAt(point);
+                m_reorderStart.reset();
+                m_swapTarget = -1;
+                if (target >= 0) {
+                    m_items.swapItemsAt(m_selected, target);
+                    m_selected = target;
+                    updateLayout();
+                } else {
+                    update();
+                }
+            }
+            updateCursor(point);
         }
         QWidget::mouseReleaseEvent(event);
     }
@@ -210,6 +240,8 @@ private:
         if (m_selected >= 0) {
             m_selected = -1;
             m_drag.reset();
+            m_reorderStart.reset();
+            m_swapTarget = -1;
             unsetCursor();
             update();
         }
@@ -271,6 +303,20 @@ private:
         return -1;
     }
 
+    bool isReordering(const QPointF &point) const
+    {
+        return m_reorderStart && (point - *m_reorderStart).manhattanLength() >= QApplication::startDragDistance();
+    }
+
+    qsizetype swapTargetAt(const QPointF &point) const
+    {
+        if (!isReordering(point)) {
+            return -1;
+        }
+        const qsizetype target = imageAt(point, previewTransform());
+        return target != m_selected ? target : -1;
+    }
+
     int handleAt(const QPointF &point, const QTransform &transform) const
     {
         if (m_selected < 0) {
@@ -278,7 +324,7 @@ private:
         }
         const auto points = corners(transform.mapRect(m_items.at(m_selected).placement));
         int closest = -1;
-        qreal distance = handleHitRadius * handleHitRadius;
+        qreal distance = ResizeHandles::hitRadius * ResizeHandles::hitRadius;
         for (int i = 0; i < int(points.size()); ++i) {
             const QPointF delta = point - points[i];
             const qreal squared = QPointF::dotProduct(delta, delta);
@@ -292,12 +338,16 @@ private:
 
     void updateCursor(const QPointF &point)
     {
+        if (isReordering(point)) {
+            setCursor(Qt::ClosedHandCursor);
+            return;
+        }
         const QTransform transform = previewTransform();
         const int handle = handleAt(point, transform);
         if (handle >= 0) {
             setCursor(handleCursor(handle));
         } else if (imageAt(point, transform) >= 0) {
-            setCursor(Qt::PointingHandCursor);
+            setCursor(Qt::OpenHandCursor);
         } else {
             unsetCursor();
         }
@@ -329,6 +379,8 @@ private:
     qint64 m_height = 0;
     qsizetype m_selected = -1;
     std::optional<Drag> m_drag;
+    std::optional<QPointF> m_reorderStart;
+    qsizetype m_swapTarget = -1;
 };
 
 StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)

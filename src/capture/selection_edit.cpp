@@ -1,9 +1,10 @@
 #include "selection_edit.h"
+#include "ui/resize_handles.h"
 
 namespace {
 Qt::Edges resizeEdges(const QRectF &selection, const QPointF &pointer)
 {
-    constexpr qreal margin = 6;
+    constexpr qreal margin = ResizeHandles::hitRadius;
     if (selection.isEmpty() || !selection.adjusted(-margin, -margin, margin, margin).contains(pointer)) {
         return {};
     }
@@ -11,12 +12,16 @@ Qt::Edges resizeEdges(const QRectF &selection, const QPointF &pointer)
     Qt::Edges edges;
     const qreal left = qAbs(pointer.x() - selection.left());
     const qreal right = qAbs(pointer.x() - selection.right());
-    if (qMin(left, right) <= margin) {
+    const qreal horizontalMargin = pointer.x() < selection.left() || pointer.x() > selection.right()
+        ? margin : qMin(margin, selection.width() / 3);
+    if (qMin(left, right) <= horizontalMargin) {
         edges |= left <= right ? Qt::LeftEdge : Qt::RightEdge;
     }
     const qreal top = qAbs(pointer.y() - selection.top());
     const qreal bottom = qAbs(pointer.y() - selection.bottom());
-    if (qMin(top, bottom) <= margin) {
+    const qreal verticalMargin = pointer.y() < selection.top() || pointer.y() > selection.bottom()
+        ? margin : qMin(margin, selection.height() / 3);
+    if (qMin(top, bottom) <= verticalMargin) {
         edges |= top <= bottom ? Qt::TopEdge : Qt::BottomEdge;
     }
     return edges;

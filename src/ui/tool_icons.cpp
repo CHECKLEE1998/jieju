@@ -2,24 +2,31 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QTransform>
 
 namespace {
 void drawGlyph(QPainter &painter, ToolGlyph glyph)
 {
     QPainterPath path;
     switch (glyph) {
-    case ToolGlyph::Settings:
-        path.addEllipse(QPointF(7, 5.5), 1.7, 1.7);
-        path.addEllipse(QPointF(11, 12.5), 1.7, 1.7);
-        path.moveTo(2.7, 5.5);
-        path.lineTo(5.3, 5.5);
-        path.moveTo(8.7, 5.5);
-        path.lineTo(15.3, 5.5);
-        path.moveTo(2.7, 12.5);
-        path.lineTo(9.3, 12.5);
-        path.moveTo(12.7, 12.5);
-        path.lineTo(15.3, 12.5);
-        break;
+    case ToolGlyph::Settings: {
+        const QPointF center(9, 9);
+        path.setFillRule(Qt::WindingFill);
+        path.addEllipse(center, 5.5, 5.5);
+        QPainterPath tooth;
+        tooth.addRoundedRect(QRectF(7.55, 1.35, 2.9, 4.5), 0.9, 0.9);
+        for (int angle = 0; angle < 360; angle += 45) {
+            QTransform turn;
+            turn.translate(center.x(), center.y());
+            turn.rotate(angle);
+            turn.translate(-center.x(), -center.y());
+            path.addPath(turn.map(tooth));
+        }
+        QPainterPath hole;
+        hole.addEllipse(center, 2.45, 2.45);
+        painter.fillPath(path.subtracted(hole), painter.pen().color());
+        return;
+    }
     case ToolGlyph::Confirm:
         path.moveTo(3, 9.1);
         path.lineTo(7.1, 13.2);
@@ -45,7 +52,7 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
         path.lineTo(9, 15.5);
         break;
     case ToolGlyph::Copy:
-        path.addRoundedRect(QRectF(6.4, 6.4, 8.8, 8.8), 2, 2);
+        path.addRoundedRect(QRectF(6.7, 6.7, 8.3, 8.3), 2.6, 2.6);
         path.moveTo(3.1, 11.6);
         path.lineTo(3.1, 5.1);
         path.quadTo(3.1, 3.1, 5.1, 3.1);
@@ -64,17 +71,23 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
         break;
     case ToolGlyph::Pointer:
         path.moveTo(4.4, 2.6);
-        path.lineTo(13.8, 9.5);
-        path.lineTo(9.8, 10.2);
-        path.lineTo(11.6, 14.3);
-        path.lineTo(9.1, 15.4);
-        path.lineTo(7.3, 11.3);
-        path.lineTo(4.4, 13.7);
+        path.quadTo(4.4, 2.1, 5.1, 2.7);
+        path.lineTo(13.5, 8.7);
+        path.quadTo(14.7, 9.6, 13.4, 10.1);
+        path.lineTo(10.1, 10.6);
+        path.lineTo(11.7, 14.1);
+        path.quadTo(12.0, 14.8, 11.3, 15.1);
+        path.lineTo(9.8, 15.8);
+        path.quadTo(9.1, 16.1, 8.7, 15.4);
+        path.lineTo(7.1, 11.9);
+        path.lineTo(4.9, 13.6);
+        path.quadTo(4.1, 14.1, 4.1, 13.2);
         path.closeSubpath();
-        break;
+        painter.fillPath(path, painter.pen().color());
+        return;
     case ToolGlyph::Stitch:
-        path.addRoundedRect(QRectF(2.6, 3.6, 5.3, 10.8), 1.2, 1.2);
-        path.addRoundedRect(QRectF(10.1, 3.6, 5.3, 10.8), 1.2, 1.2);
+        path.addRoundedRect(QRectF(2.7, 3.3, 4.9, 11.4), 1.8, 1.8);
+        path.addRoundedRect(QRectF(10.4, 3.3, 4.9, 11.4), 1.8, 1.8);
         break;
     case ToolGlyph::ScrollCapture:
         path.moveTo(6, 3.2);
@@ -102,7 +115,7 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
         path.lineTo(11.5, 14.5);
         break;
     case ToolGlyph::Rectangle:
-        path.addRoundedRect(QRectF(3, 4, 12, 10), 1, 1);
+        path.addRoundedRect(QRectF(3, 4, 12, 10), 2.7, 2.7);
         break;
     case ToolGlyph::Ellipse:
         path.addEllipse(QPointF(9, 9), 6, 6);
@@ -110,6 +123,13 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
     case ToolGlyph::Line:
         path.moveTo(3.5, 14.5);
         path.lineTo(14.5, 3.5);
+        break;
+    case ToolGlyph::Arrow:
+        path.moveTo(3.5, 14.5);
+        path.lineTo(14.5, 3.5);
+        path.moveTo(8, 3.5);
+        path.lineTo(14.5, 3.5);
+        path.lineTo(14.5, 10);
         break;
     case ToolGlyph::ExtractText:
         path.moveTo(2.7, 6);
@@ -134,10 +154,12 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
     case ToolGlyph::Remove:
         path.moveTo(3, 5);
         path.lineTo(15, 5);
-        path.moveTo(6.6, 5);
-        path.lineTo(6.6, 3);
-        path.lineTo(11.4, 3);
-        path.lineTo(11.4, 5);
+        path.moveTo(6.4, 5);
+        path.lineTo(6.4, 4.1);
+        path.quadTo(6.4, 2.9, 7.7, 2.9);
+        path.lineTo(10.3, 2.9);
+        path.quadTo(11.6, 2.9, 11.6, 4.1);
+        path.lineTo(11.6, 5);
         path.moveTo(4.5, 5);
         path.lineTo(5.3, 14);
         path.quadTo(5.4, 15, 6.5, 15);
@@ -165,7 +187,7 @@ QIcon toolIcon(ToolGlyph glyph, const QColor &color, int size)
             QPainter painter(&pixmap);
             painter.setRenderHint(QPainter::Antialiasing);
             painter.scale(size / 18.0, size / 18.0);
-            painter.setPen(QPen(color, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.setPen(QPen(color, 2.05, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             drawGlyph(painter, glyph);
         }
         icon.addPixmap(pixmap);

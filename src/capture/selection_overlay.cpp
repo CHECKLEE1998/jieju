@@ -1,7 +1,10 @@
 #include "selection_overlay.h"
 #include "annotation_options.h"
 #include "capture_region.h"
+#include "selection_size_editor.h"
+#include "selection_toolbar.h"
 #include "text_recognition_panel.h"
+#include "ui/resize_handles.h"
 #include "ui/tool_icons.h"
 
 #include <QApplication>
@@ -33,29 +36,20 @@ ToolGlyph annotationGlyph(AnnotationTool tool)
     case AnnotationTool::Rectangle: return ToolGlyph::Rectangle;
     case AnnotationTool::Ellipse: return ToolGlyph::Ellipse;
     case AnnotationTool::Line: return ToolGlyph::Line;
+    case AnnotationTool::Arrow: return ToolGlyph::Arrow;
     case AnnotationTool::Text: return ToolGlyph::Text;
     case AnnotationTool::None: return ToolGlyph::Pointer;
     }
     return ToolGlyph::Pointer;
 }
 
-constexpr auto toolbarStyle = R"(
-    QFrame#selectionTools { background: rgba(31, 32, 36, 239); border: none; border-radius: 10px; }
-    QPushButton { background: transparent; border: none; border-radius: 7px; }
-    QPushButton:hover { background: rgba(190, 216, 255, 38); }
-    QPushButton:hover:pressed { background: rgba(190, 216, 255, 56); }
-    QPushButton:focus { icon-size: 21px; }
-)";
-
-QPushButton *selectionButton(QFrame *toolbar, const QString &name, ToolGlyph glyph,
+QPushButton *selectionButton(SelectionToolbar *toolbar, const QString &name, ToolGlyph glyph,
                              const QColor &color, const QString &label, const QString &hint)
 {
-    auto *button = new QPushButton(toolIcon(glyph, color), QString(), toolbar);
+    auto *button = new QPushButton(toolIcon(glyph, color, SelectionToolbar::iconSize), QString(), toolbar);
     button->setObjectName(name);
     button->setAccessibleName(label);
     button->setToolTip(hint);
-    button->setIconSize(QSize(19, 19));
-    button->setFixedSize(32, 34);
     button->setCursor(Qt::PointingHandCursor);
     return button;
 }
@@ -64,8 +58,9 @@ QPushButton *selectionButton(QFrame *toolbar, const QString &name, ToolGlyph gly
 SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF> windowTargets)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       m_desktop(std::move(desktop)),
-      m_toolbar(new QFrame(this)),
+      m_toolbar(new SelectionToolbar(this)),
       m_toolHint(new QLabel(this)),
+      m_sizeEditor(new SelectionSizeEditor(this)),
       m_colorBubble(new ColorBubble(this)),
       m_annotationButtons(new QButtonGroup(this)),
       m_options(new AnnotationOptions(m_toolbar)),
@@ -80,9 +75,6 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMouseTracking(true);
 
-    m_toolbar->setObjectName(QStringLiteral("selectionTools"));
-    m_toolbar->setStyleSheet(QString::fromUtf8(toolbarStyle));
-    m_toolbar->setCursor(Qt::ArrowCursor);
     m_toolbar->installEventFilter(this);
     m_toolHint->setObjectName(QStringLiteral("selectionToolHint"));
     m_toolHint->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -92,26 +84,23 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
                  border-radius: 6px; padding: 4px 8px; }
     )"));
     m_toolHint->hide();
-    auto *tools = new QVBoxLayout(m_toolbar);
-    tools->setContentsMargins(5, 5, 5, 5);
-    tools->setSpacing(4);
-    auto *layout = new QHBoxLayout;
-    layout->setSpacing(3);
-    tools->addLayout(layout);
-    tools->addWidget(m_options);
+    m_toolbar->setOptions(m_options);
     m_annotationButtons->setExclusive(false);
-    const auto addAnnotation = [this, layout](AnnotationTool tool, const QString &name, const QString &label) {
+    const auto addAnnotation = [this](AnnotationTool tool, const QString &name, const QString &label) {
         auto *button = selectionButton(m_toolbar, name, annotationGlyph(tool), toolColor, label, label);
         button->installEventFilter(this);
         button->setCheckable(true);
         m_annotationButtons->addButton(button, static_cast<int>(tool));
-        layout->addWidget(button);
+        m_toolbar->addButton(button);
+        return button;
     };
     addAnnotation(AnnotationTool::None, QStringLiteral("pointerAnnotation"), tr("选择、移动或缩放标注"));
     addAnnotation(AnnotationTool::Text, QStringLiteral("textAnnotation"), tr("添加文字"));
     addAnnotation(AnnotationTool::Rectangle, QStringLiteral("rectangleAnnotation"), tr("绘制矩形"));
     addAnnotation(AnnotationTool::Ellipse, QStringLiteral("ellipseAnnotation"), tr("绘制椭圆（按住 Shift 绘制正圆）"));
     addAnnotation(AnnotationTool::Line, QStringLiteral("lineAnnotation"), tr("绘制线条"));
+    addAnnotation(AnnotationTool::Arrow, QStringLiteral("arrowAnnotation"), tr("绘制箭头"))
+        ->setToolTip(tr("绘制箭头（先点尾部，再点尖端）"));
     auto *extract = selectionButton(m_toolbar, QStringLiteral("extractSelectionText"), ToolGlyph::ExtractText,
                                     toolColor, tr("提取文字"), tr("提取文字"));
     auto *scroll = selectionButton(m_toolbar, QStringLiteral("scrollSelection"), ToolGlyph::ScrollCapture,
@@ -119,15 +108,11 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     auto *cancel = selectionButton(m_toolbar, QStringLiteral("cancelSelection"), ToolGlyph::Cancel,
                                    QColor("#ff8b90"), tr("取消截图"), tr("取消截图（Esc）"));
     auto *confirm = selectionButton(m_toolbar, QStringLiteral("confirmSelection"), ToolGlyph::Confirm,
-                                    QColor("#79e5ad"), tr("确认截图"), tr("确认截图（Enter）"));
+                                    QColor("#79e5ad"), tr("确认并复制截图"), tr("确认并复制截图（Enter）"));
     auto *pin = selectionButton(m_toolbar, QStringLiteral("pinSelection"), ToolGlyph::Pin,
                                 toolColor, tr("贴到桌面"), tr("贴到桌面（P）"));
-    layout->addWidget(extract);
-    layout->addWidget(scroll);
-    layout->addWidget(pin);
-    layout->addWidget(cancel);
-    layout->addWidget(confirm);
     for (auto *button : {extract, scroll, pin, cancel, confirm}) {
+        m_toolbar->addButton(button);
         button->installEventFilter(this);
     }
     m_toolbar->adjustSize();
@@ -142,6 +127,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     )"));
     m_textEditor->hide();
     connect(m_textEditor, &QLineEdit::returnPressed, this, &SelectionOverlay::commitText);
+    connect(m_sizeEditor, &SelectionSizeEditor::resizeRequested, this, &SelectionOverlay::resizeSelection);
     connect(m_annotationButtons, &QButtonGroup::idClicked, this, [this](int id) {
         const auto clicked = static_cast<AnnotationTool>(id);
         setAnnotationTool(clicked == m_annotationTool ? AnnotationTool::None : clicked);
@@ -213,18 +199,24 @@ void SelectionOverlay::clearSelection()
 
 bool SelectionOverlay::eventFilter(QObject *object, QEvent *event)
 {
-    if (object == m_toolbar && event->type() == QEvent::Hide) {
+    if (object == m_toolbar && (event->type() == QEvent::Hide || event->type() == QEvent::Leave)) {
         m_hoveredTool = nullptr;
+        m_toolbar->clearHover();
         m_toolHint->hide();
+        if (event->type() == QEvent::Hide) {
+            m_sizeEditor->hide();
+        }
     } else if (auto *button = qobject_cast<QPushButton *>(object)) {
         if (event->type() == QEvent::ToolTip) {
             return true;
         }
         if (event->type() == QEvent::Enter && button->isVisible()) {
             m_hoveredTool = button;
+            m_toolbar->hover(button);
             updateToolHint();
         } else if (m_hoveredTool == button && (event->type() == QEvent::Leave || event->type() == QEvent::Hide)) {
             m_hoveredTool = nullptr;
+            m_toolbar->hover(nullptr);
             m_toolHint->hide();
         }
     }
@@ -280,15 +272,18 @@ void SelectionOverlay::paintEvent(QPaintEvent *)
         painter.restore();
         drawSelectionFrame(painter, selection);
     } else if (!hovered.isEmpty()) {
-        painter.setPen(QPen(activeToolColor, 2));
+        painter.setPen(QPen(activeToolColor, ResizeHandles::frameWidth));
         painter.drawRect(hovered.adjusted(1, 1, -1, -1));
     }
-    drawHint(painter, selection);
+    if (!m_sizeEditor->isVisible()) {
+        drawHint(painter, selection);
+    }
 
     if (m_toolbar->isVisible()) {
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
         QPainterPath frosted;
-        frosted.addRoundedRect(QRectF(m_toolbar->geometry()), 10, 10);
+        frosted.addRoundedRect(QRectF(m_toolbar->geometry()), SelectionToolbar::cornerRadius,
+                               SelectionToolbar::cornerRadius);
         painter.setClipPath(frosted);
         painter.drawImage(QRectF(m_toolbar->geometry()), m_toolbarBackdrop);
     }
@@ -345,20 +340,26 @@ void SelectionOverlay::updateSelectionCursor()
 void SelectionOverlay::drawSelectionFrame(QPainter &painter, const QRectF &selection) const
 {
     const QColor outline(m_dragging || cursor().shape() != Qt::CrossCursor ? "#8bb9ff" : "#e0e1e6");
-    painter.setPen(QPen(outline, 1.5));
+    painter.setPen(QPen(outline, ResizeHandles::frameWidth));
     painter.drawRect(selection.adjusted(0.5, 0.5, -0.5, -0.5));
-    if (m_dragging || selection.width() < 20 || selection.height() < 20) {
+    if (m_dragging || selection.width() < 24 || selection.height() < 24) {
         return;
     }
 
     const qreal middleX = selection.center().x();
     const qreal middleY = selection.center().y();
-    const QPointF handles[] = {selection.topLeft(), selection.topRight(), selection.bottomLeft(),
-                               selection.bottomRight(), {middleX, selection.top()},
-                               {middleX, selection.bottom()}, {selection.left(), middleY},
-                               {selection.right(), middleY}};
-    for (const QPointF &handle : handles) {
-        painter.fillRect(QRectF(handle - QPointF(2.5, 2.5), QSizeF(5, 5)), outline);
+    for (const QPointF &corner : {selection.topLeft(), selection.topRight(),
+                                  selection.bottomLeft(), selection.bottomRight()}) {
+        ResizeHandles::paint(painter, corner, outline);
+    }
+    constexpr qreal middleHandleSpace = 5 * ResizeHandles::radius;
+    if (selection.width() >= middleHandleSpace) {
+        ResizeHandles::paint(painter, {middleX, selection.top()}, outline);
+        ResizeHandles::paint(painter, {middleX, selection.bottom()}, outline);
+    }
+    if (selection.height() >= middleHandleSpace) {
+        ResizeHandles::paint(painter, {selection.left(), middleY}, outline);
+        ResizeHandles::paint(painter, {selection.right(), middleY}, outline);
     }
 }
 
@@ -401,6 +402,10 @@ void SelectionOverlay::mousePressEvent(QMouseEvent *event)
         commitText();
         setFocus(Qt::MouseFocusReason);
         m_pointer = event->position();
+        if (m_annotationTool == AnnotationTool::Arrow && m_annotations.drawing()) {
+            finishAnnotation(event);
+            return;
+        }
         if (m_annotationTool == AnnotationTool::None && m_selection.contains(m_pointer)
             && m_annotations.beginEdit(m_pointer)) {
             updateAnnotationOptions();
@@ -472,10 +477,10 @@ void SelectionOverlay::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     if (m_annotations.drawing()) {
-        m_annotations.finish(annotationEnd(event));
-        updateSelectionCursor();
-        updateColorBubble();
-        update();
+        if (m_annotationTool != AnnotationTool::Arrow
+            || (m_pointer - m_annotationOrigin).manhattanLength() >= QApplication::startDragDistance()) {
+            finishAnnotation(event);
+        }
         return;
     }
     if (!m_dragging) {
@@ -524,9 +529,10 @@ void SelectionOverlay::updateToolbar()
     if (m_selection.isEmpty()) {
         return;
     }
+    constexpr int gap = 8;
+    m_toolbar->fitWidth(width() - 2 * gap);
     m_toolbar->layout()->activate();
     m_toolbar->adjustSize();
-    constexpr int gap = 8;
     const int toolbarWidth = m_toolbar->width();
     const int toolbarHeight = m_toolbar->height();
     const int x = qBound(gap, qFloor(m_selection.right()) - toolbarWidth,
@@ -542,14 +548,67 @@ void SelectionOverlay::updateToolbar()
                                     Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     m_toolbar->show();
     m_toolbar->raise();
+    updateSizeEditor();
     updateToolHint();
+}
+
+void SelectionOverlay::updateSizeEditor()
+{
+    const QRect pixels = capturePixelRect(m_desktop.size(), size(), m_selection);
+    if (pixels.isEmpty()) {
+        m_sizeEditor->hide();
+        return;
+    }
+    m_sizeEditor->setDimensions(pixels.size(), m_desktop.size());
+    m_sizeEditor->adjustSize();
+    constexpr int gap = 6;
+    const int editorHeight = m_sizeEditor->height();
+    const int maxX = qMax(gap, width() - m_sizeEditor->width() - gap);
+    const int maxY = qMax(gap, height() - editorHeight - gap);
+    const int top = qFloor(m_selection.top());
+    const int above = top - editorHeight - gap;
+    QRect placement(QPoint(qBound(gap, qFloor(m_selection.left()), maxX),
+                           qBound(gap, above >= gap ? above : top + gap, maxY)), m_sizeEditor->size());
+    const QRect toolbar = m_toolbar->geometry();
+    if (placement.intersects(toolbar)) {
+        const int beforeToolbar = toolbar.top() - editorHeight - gap;
+        placement.moveTop(qBound(gap, beforeToolbar >= gap ? beforeToolbar : toolbar.bottom() + gap + 1, maxY));
+    }
+    m_sizeEditor->move(placement.topLeft());
+    m_sizeEditor->show();
+    m_sizeEditor->raise();
+}
+
+void SelectionOverlay::resizeSelection(const QSize &pixels)
+{
+    const QRect current = capturePixelRect(m_desktop.size(), size(), m_selection);
+    if (m_finished || !m_toolbar->isVisible() || current.isEmpty() || current.size() == pixels) {
+        return;
+    }
+
+    const int x = qMin(current.x(), m_desktop.width() - pixels.width());
+    const int y = qMin(current.y(), m_desktop.height() - pixels.height());
+    const qreal scaleX = qreal(width()) / m_desktop.width();
+    const qreal scaleY = qreal(height()) / m_desktop.height();
+    // 反算逻辑坐标时让边缘略微向内，避免浮点误差使裁剪时多出一像素。
+    constexpr qreal inset = 0.001;
+    m_selection = QRectF(QPointF((x + inset) * scaleX, (y + inset) * scaleY),
+                         QPointF((x + pixels.width() - inset) * scaleX,
+                                 (y + pixels.height() - inset) * scaleY));
+    m_annotations.cancelDrawing();
+    updateToolbar();
+    updateSelectionCursor();
+    updateColorBubble();
+    update();
 }
 
 void SelectionOverlay::finishSelection(bool pin)
 {
-    if (m_finished || m_dragging || m_annotations.drawing() || m_annotations.editing() || m_selection.isEmpty()) {
+    if (m_finished || m_dragging || m_annotations.editing() || m_selection.isEmpty()
+        || (m_annotations.drawing() && m_annotationTool != AnnotationTool::Arrow)) {
         return;
     }
+    m_annotations.cancelDrawing();
     commitText();
     QImage crop = captureRegion(m_desktop, size(), m_selection);
     if (!crop.isNull()) {
@@ -566,6 +625,7 @@ void SelectionOverlay::finishSelection(bool pin)
         if (pin) {
             emit pinned(crop, m_selection.toAlignedRect().translated(geometry().topLeft()));
         } else {
+            QApplication::clipboard()->setImage(crop);
             emit captured(crop);
         }
     }
@@ -574,6 +634,7 @@ void SelectionOverlay::finishSelection(bool pin)
 void SelectionOverlay::setAnnotationTool(AnnotationTool tool)
 {
     commitText();
+    m_annotations.cancelDrawing();
     m_annotationTool = tool;
     if (tool != AnnotationTool::None) {
         m_annotations.deselect();
@@ -581,10 +642,19 @@ void SelectionOverlay::setAnnotationTool(AnnotationTool tool)
     for (auto *button : m_annotationButtons->buttons()) {
         const auto kind = static_cast<AnnotationTool>(m_annotationButtons->id(button));
         button->setChecked(kind == tool);
-        button->setIcon(toolIcon(annotationGlyph(kind), kind == tool ? activeToolColor : toolColor));
+        button->setIcon(toolIcon(annotationGlyph(kind), kind == tool ? activeToolColor : toolColor,
+                                 SelectionToolbar::iconSize));
     }
     updateAnnotationOptions();
     updateSelectionCursor();
+    update();
+}
+
+void SelectionOverlay::finishAnnotation(const QMouseEvent *event)
+{
+    m_annotations.finish(annotationEnd(event));
+    updateSelectionCursor();
+    updateColorBubble();
     update();
 }
 
@@ -640,6 +710,7 @@ void SelectionOverlay::commitText()
 void SelectionOverlay::extractText()
 {
     commitText();
+    m_annotations.cancelDrawing();
     m_recognition->recognize(captureRegion(m_desktop, size(), m_selection));
     if (m_recognition->isVisible()) {
         m_toolbar->hide();
@@ -650,7 +721,8 @@ void SelectionOverlay::extractText()
 
 void SelectionOverlay::startScrollCapture()
 {
-    if (m_finished || m_selection.isEmpty() || m_dragging || m_annotations.drawing() || m_annotations.editing()) {
+    if (m_finished || m_selection.isEmpty() || m_dragging || m_annotations.editing()
+        || (m_annotations.drawing() && m_annotationTool != AnnotationTool::Arrow)) {
         return;
     }
     m_finished = true;
@@ -698,6 +770,7 @@ void SelectionOverlay::updateColorBubble(bool copied)
 {
     const QRect pixel = m_dragging || m_annotations.drawing() || m_annotations.editing()
         || m_textEditor->isVisible() || m_recognition->isVisible() || m_toolHint->isVisible()
+        || (m_sizeEditor->isVisible() && m_sizeEditor->geometry().contains(m_pointer.toPoint()))
         ? QRect() : pixelAt(m_pointer);
     if (pixel.isEmpty()) {
         m_colorBubble->hide();
