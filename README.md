@@ -4,7 +4,7 @@
 
 ## 使用
 
-已打包的版本可在 `dist` 中双击对应版本的 `Jieju.exe` 启动，运行时请保留发布目录中的依赖文件和 `ocr` 目录。
+解压根目录的 `Jieju-Windows-x64.zip`，双击解压后的 `Jieju/Jieju.exe` 启动。运行时请保留解压目录中的依赖文件和 `ocr` 目录。
 
 | 操作 | 快捷键 | 结果 |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | 确认 | `Enter` | 松开鼠标后点工具栏的勾，将截图复制到剪贴板、保存到历史并打开预览。 |
 | 取消 | `Esc` | 点工具栏的叉、按 `Esc` 或点右键，返回主窗口。 |
 | 拾取颜色 | `C` | 查看指针旁的放大预览、坐标和色值。按 `C` 复制色值，按 `Tab` 在 HEX、RGB 和 HSL 间切换。 |
-| 贴到桌面 | `P` | 松开鼠标后点图钉或按 `P`。贴图置顶，可拖动、滚轮缩放，右键菜单或 `Esc` 可关闭。 |
+| 贴到桌面 | `P` | 松开鼠标后点图钉或按 `P`。贴图置顶，可拖动、滚轮缩放。悬停时可点右上角关闭，也可用右键菜单或 `Esc` 关闭。 |
 | 复制 | `Ctrl+C` | 将预览中的图片复制到剪贴板。 |
 | 保存 PNG | `Ctrl+S` | 选择文件名和保存位置，按原始像素尺寸保存。 |
 
@@ -59,6 +59,12 @@ ctest --test-dir build -C Release --output-on-failure
 使用 Visual Studio 2026 时，需选用支持该生成器的 CMake 4.2 或更新版本。
 
 编译时可通过 `-DJIEJU_OCR_RUNTIME_DIR=<目录>` 指定 Tesseract 运行目录。目录中应包含可执行文件、依赖和带有 `chi_sim.traineddata`、`eng.traineddata` 的 `tessdata`。未提供运行目录时，应用会尝试使用系统 PATH 中的 Tesseract。
+
+## 打包 Windows ZIP
+
+在项目根目录的 PowerShell 中运行 `./package-windows.ps1`。脚本从当前源码构建 x64 Release，收集 Qt、VC++ 和 OCR 依赖，并在打包成功后写入或替换 `Jieju-Windows-x64.zip`。
+
+脚本会尝试从现有构建配置和环境定位 Qt 与 OCR。需要指定目录时，运行 `./package-windows.ps1 -QtDir <Qt 套件目录> -OcrDir <Tesseract 运行目录>`。
 
 ## 源码
 
