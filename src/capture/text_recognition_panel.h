@@ -1,9 +1,8 @@
 #pragma once
 
-#include <QByteArray>
+#include "offline_ocr.h"
+
 #include <QFrame>
-#include <QProcess>
-#include <QTimer>
 
 class QImage;
 class QLabel;
@@ -16,7 +15,6 @@ class TextRecognitionPanel final : public QFrame
 
 public:
     explicit TextRecognitionPanel(QWidget *parent);
-    ~TextRecognitionPanel() override;
     void recognize(const QImage &image);
     void dismiss();
 
@@ -25,16 +23,13 @@ signals:
 
 private:
     void setStatus(const QString &message, bool loading = false);
-    void finish(int exitCode, QProcess::ExitStatus exitStatus);
+    void finish(const QByteArray &data, OfflineOcr::Error error);
 
-    QProcess m_process;
-    QTimer m_timeout;
-    QByteArray m_input;
+    OfflineOcr m_ocr;
     QWidget *m_notice;
     QWidget *m_dots;
     QLabel *m_status;
     QPlainTextEdit *m_result;
     QPushButton *m_copy;
     QPushButton *m_close;
-    bool m_reading = false;
 };

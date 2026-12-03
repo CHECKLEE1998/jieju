@@ -9,6 +9,7 @@ class SelectionEdit
 {
 public:
     void begin(const QRectF &selection, const QPointF &pointer);
+    void begin(const QRectF &selection, const QPointF &pointer, Qt::Edges edges);
     QRectF rectangleAt(const QPointF &pointer, const QRectF &bounds) const;
     bool createsSelection() const { return !m_move && !m_edges; }
 

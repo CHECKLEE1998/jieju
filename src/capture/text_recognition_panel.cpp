@@ -2,25 +2,16 @@
 #include "ui/tool_icons.h"
 
 #include <QApplication>
-#include <QBuffer>
 #include <QClipboard>
-#include <QCoreApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QStandardPaths>
 #include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <QtMath>
-
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
 
 namespace {
 class RecognitionDots final : public QWidget
@@ -134,48 +125,11 @@ TextRecognitionPanel::TextRecognitionPanel(QWidget *parent)
         m_copy->setEnabled(!m_result->toPlainText().trimmed().isEmpty());
     });
 
-#ifdef Q_OS_WIN
-    m_process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments) {
-        arguments->flags |= CREATE_NO_WINDOW;
-    });
-#endif
-    connect(&m_process, &QProcess::started, this, [this] {
-        m_process.write(m_input);
-        m_input.clear();
-        m_process.closeWriteChannel();
-    });
-    connect(&m_process, &QProcess::finished, this, &TextRecognitionPanel::finish);
-    connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (m_reading && error == QProcess::FailedToStart) {
-            m_reading = false;
-            m_timeout.stop();
-            m_input.clear();
-            setStatus(tr("无法启动文字识别组件。"));
-        }
-    });
-    m_timeout.setSingleShot(true);
-    connect(&m_timeout, &QTimer::timeout, this, [this] {
-        m_reading = false;
-        m_process.kill();
-        setStatus(tr("识别超时，请重试。"));
-    });
     hide();
-}
-
-TextRecognitionPanel::~TextRecognitionPanel()
-{
-    m_reading = false;
-    if (m_process.state() != QProcess::NotRunning) {
-        m_process.kill();
-        m_process.waitForFinished(1000);
-    }
 }
 
 void TextRecognitionPanel::recognize(const QImage &image)
 {
-    if (m_process.state() != QProcess::NotRunning) {
-        return;
-    }
     m_result->hide();
     m_copy->hide();
     m_result->clear();
@@ -187,48 +141,15 @@ void TextRecognitionPanel::recognize(const QImage &image)
     raise();
     m_close->setFocus(Qt::OtherFocusReason);
 
-    const QDir bundle(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("ocr")));
-#ifdef Q_OS_WIN
-    const QString bundled = bundle.filePath(QStringLiteral("tesseract.exe"));
-#else
-    const QString bundled = bundle.filePath(QStringLiteral("tesseract"));
-#endif
-    QString engine = QStandardPaths::findExecutable(QStringLiteral("tesseract"));
-    QStringList arguments{QStringLiteral("stdin"), QStringLiteral("stdout"),
-                          QStringLiteral("-l"), QStringLiteral("chi_sim+eng"),
-                          QStringLiteral("--psm"), QStringLiteral("11")};
-    const bool hasBundledEngine = QFileInfo(bundled).isExecutable();
-    m_process.setWorkingDirectory(hasBundledEngine ? bundle.absolutePath() : QString());
-    if (hasBundledEngine) {
-        engine = bundled;
-        // 避免 Windows 上的识别引擎解析包含中文的绝对路径。
-        arguments << QStringLiteral("--tessdata-dir") << QStringLiteral("tessdata");
-    }
-    if (engine.isEmpty()) {
-        setStatus(tr("找不到文字识别组件。请使用包含 OCR 组件的发布包。"));
-        return;
-    }
-    m_input.clear();
-    QBuffer buffer(&m_input);
-    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG", 0)) {
-        m_input.clear();
-        setStatus(tr("无法读取待识别的图片。"));
-        return;
-    }
-    m_reading = true;
-    m_timeout.start(30000);
-    m_process.start(engine, arguments);
+    m_ocr.recognize(image, OfflineOcr::Output::Text, [this](const QByteArray &data, OfflineOcr::Error error) {
+        finish(data, error);
+    });
 }
 
 void TextRecognitionPanel::dismiss()
 {
-    m_reading = false;
-    m_input.clear();
-    m_timeout.stop();
+    m_ocr.cancel();
     setStatus({});
-    if (m_process.state() != QProcess::NotRunning) {
-        m_process.kill();
-    }
     if (isVisible()) {
         hide();
         emit dismissed();
@@ -242,17 +163,14 @@ void TextRecognitionPanel::setStatus(const QString &message, bool loading)
     m_notice->setVisible(!message.isEmpty());
 }
 
-void TextRecognitionPanel::finish(int exitCode, QProcess::ExitStatus exitStatus)
+void TextRecognitionPanel::finish(const QByteArray &data, OfflineOcr::Error error)
 {
-    if (!m_reading) {
+    if (error != OfflineOcr::Error::None) {
+        setStatus(OfflineOcr::errorMessage(error));
         return;
     }
-    m_reading = false;
-    m_timeout.stop();
-    const QString output = QString::fromUtf8(m_process.readAllStandardOutput()).trimmed();
-    if (exitCode != 0 || exitStatus != QProcess::NormalExit) {
-        setStatus(tr("文字识别失败。请检查简体中文和英文识别组件。"));
-    } else if (output.isEmpty()) {
+    const QString output = QString::fromUtf8(data).trimmed();
+    if (output.isEmpty()) {
         setStatus(tr("没有识别到文字。"));
     } else {
         setStatus({});

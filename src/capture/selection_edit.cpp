@@ -48,9 +48,14 @@ Qt::CursorShape selectionCursor(const QRectF &selection, const QPointF &pointer)
 
 void SelectionEdit::begin(const QRectF &selection, const QPointF &pointer)
 {
+    begin(selection, pointer, resizeEdges(selection, pointer));
+}
+
+void SelectionEdit::begin(const QRectF &selection, const QPointF &pointer, Qt::Edges edges)
+{
     m_original = selection;
     m_origin = pointer;
-    m_edges = resizeEdges(selection, pointer);
+    m_edges = edges;
     m_move = !m_edges && !selection.isEmpty() && selection.contains(pointer);
 }
 
