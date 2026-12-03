@@ -1,12 +1,19 @@
 #include "capture/selection_overlay.h"
+#include "capture/text_recognition_panel.h"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStyleOptionSpinBox>
 #include <QtTest>
 
 namespace {
@@ -24,6 +31,32 @@ void dragSelection(SelectionOverlay &overlay, const QPoint &start, const QPoint 
     QTest::mouseMove(&overlay, end);
     QTest::mouseRelease(&overlay, Qt::LeftButton, {}, end);
 }
+
+bool hasOfflineRecognitionRuntime()
+{
+    const QDir directory(QCoreApplication::applicationDirPath());
+    return QFileInfo::exists(directory.filePath(QStringLiteral("ocr/tesseract.exe")));
+}
+
+QImage recognitionDocument()
+{
+    const QString fontPath = QDir(qEnvironmentVariable("WINDIR")).filePath(QStringLiteral("Fonts/arial.ttf"));
+    const int fontId = QFontDatabase::addApplicationFont(fontPath);
+    if (fontId < 0) {
+        return {};
+    }
+    QImage document(900, 180, QImage::Format_RGB32);
+    document.fill(Qt::white);
+    QPainter painter(&document);
+    QFont font(QStringLiteral("Arial"));
+    font.setPixelSize(48);
+    painter.setFont(font);
+    painter.setPen(Qt::black);
+    painter.drawText(document.rect(), Qt::AlignCenter, QStringLiteral("Please save the screenshot."));
+    painter.end();
+    QFontDatabase::removeApplicationFont(fontId);
+    return document;
+}
 }
 
 class SelectionOverlayTest : public QObject
@@ -33,7 +66,12 @@ class SelectionOverlayTest : public QObject
 private slots:
     void waitsForConfirmation();
     void cancelsPendingSelection();
+    void cancelsOnRightButtonRelease_data();
+    void cancelsOnRightButtonRelease();
     void copiesColorUnderCursor();
+    void keepsCaptureToolbarCompact();
+    void separatesAnnotationAndCaptureTools_data();
+    void separatesAnnotationAndCaptureTools();
     void keepsColorBubbleClearOfToolbar();
     void movesAndResizesPendingSelection();
     void entersExactSelectionSizeOnScaledScreen();
@@ -43,6 +81,12 @@ private slots:
     void drawsAnnotationsIntoConfirmation();
     void escapeExitsWhileTyping();
     void movesResizesAndRestylesAnAnnotation();
+    void distinguishesAnnotationHandles_data();
+    void distinguishesAnnotationHandles();
+    void annotationStrokeStepperIsReadableAndClickable();
+    void editsMatchingMarkWithActiveTool();
+    void selectsExistingTextWithTextTool();
+    void extractsAndCopiesTextFromCaptureToolbar();
     void highlightsAndSelectsTheTopWindow();
     void showsToolNameOnHover();
     void slidesToolbarHighlightAfterDwell();
@@ -93,6 +137,33 @@ void SelectionOverlayTest::cancelsPendingSelection()
     QCOMPARE(captured.size(), 0);
 }
 
+void SelectionOverlayTest::cancelsOnRightButtonRelease_data()
+{
+    QTest::addColumn<bool>("overTool");
+    QTest::newRow("selection") << false;
+    QTest::newRow("toolbar") << true;
+}
+
+void SelectionOverlayTest::cancelsOnRightButtonRelease()
+{
+    QFETCH(bool, overTool);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(760, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(90, 85), QPoint(600, 200));
+    QSignalSpy cancelled(&overlay, &SelectionOverlay::cancelled);
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QWidget *target = overTool ? overlay.findChild<QWidget *>(QStringLiteral("confirmSelection")) : &overlay;
+    QVERIFY(target && target->isVisible());
+
+    QTest::mousePress(target, Qt::RightButton);
+    QCOMPARE(cancelled.size(), 0);
+    QVERIFY(overlay.isVisible());
+    QTest::mouseRelease(target, Qt::RightButton);
+    QCOMPARE(cancelled.size(), 1);
+    QCOMPARE(captured.size(), 0);
+}
+
 void SelectionOverlayTest::copiesColorUnderCursor()
 {
     QImage desktop(800, 600, QImage::Format_RGB32);
@@ -134,6 +205,63 @@ void SelectionOverlayTest::copiesColorUnderCursor()
     QCOMPARE(value->text(), QStringLiteral("#00FF00"));
     QCOMPARE(captured.size(), 0);
     QVERIFY(overlay.isVisible());
+}
+
+void SelectionOverlayTest::keepsCaptureToolbarCompact()
+{
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(760, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(90, 85), QPoint(245, 180));
+
+    auto *toolbar = overlay.findChild<QWidget *>(QStringLiteral("selectionTools"));
+    auto *first = overlay.findChild<QPushButton *>(QStringLiteral("pointerAnnotation"));
+    auto *last = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    auto *extract = overlay.findChild<QPushButton *>(QStringLiteral("extractSelectionText"));
+    QVERIFY(toolbar && toolbar->isVisible());
+    QVERIFY(first && first->isVisible());
+    QVERIFY(last && last->isVisible());
+    QVERIFY(extract && extract->isVisible());
+    QCOMPARE(extract->size(), first->size());
+    QCOMPARE(first->y(), last->y());
+    QVERIFY(toolbar->width() <= 501);
+    QVERIFY(toolbar->height() <= 50);
+}
+
+void SelectionOverlayTest::separatesAnnotationAndCaptureTools_data()
+{
+    QTest::addColumn<int>("width");
+    QTest::addColumn<bool>("wraps");
+    QTest::newRow("single row") << 760 << false;
+    QTest::newRow("wrapped") << 530 << true;
+}
+
+void SelectionOverlayTest::separatesAnnotationAndCaptureTools()
+{
+    QFETCH(int, width);
+    QFETCH(bool, wraps);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(width, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(90, 85), QPoint(400, 180));
+
+    const auto *arrow = overlay.findChild<QPushButton *>(QStringLiteral("arrowAnnotation"));
+    const auto *extract = overlay.findChild<QPushButton *>(QStringLiteral("extractSelectionText"));
+    QVERIFY(arrow && arrow->isVisible());
+    QVERIFY(extract && extract->isVisible());
+    const QRect a = arrow->geometry();
+    const QRect b = extract->geometry();
+    QCOMPARE(a.top() != b.top(), wraps);
+    QCOMPARE(wraps ? b.top() - a.bottom() : b.left() - a.right(), 4);
+    const QPoint line = wraps ? QPoint(b.left() + 12, a.bottom() + 2) : QPoint(a.right() + 2, a.center().y());
+    const QPoint gap = wraps ? QPoint(0, 1) : QPoint(1, 0);
+    const QPixmap toolbar = arrow->parentWidget()->grab();
+    const QImage pixels = toolbar.toImage();
+    const auto colorAt = [&pixels](QPoint point) {
+        return pixels.pixelColor((QPointF(point) * pixels.devicePixelRatio()).toPoint());
+    };
+    QVERIFY(colorAt(line).lightness() > colorAt(line - gap).lightness());
+    QVERIFY(colorAt(line).lightness() > colorAt(line + gap).lightness());
 }
 
 void SelectionOverlayTest::keepsColorBubbleClearOfToolbar()
@@ -223,11 +351,13 @@ void SelectionOverlayTest::drawsArrowFromFirstClickToSecondClick()
     dragSelection(overlay, QPoint(80, 50), QPoint(490, 300));
     auto *arrow = overlay.findChild<QPushButton *>(QStringLiteral("arrowAnnotation"));
     auto *red = overlay.findChild<QPushButton *>(QStringLiteral("annotationRed"));
+    auto *stroke = overlay.findChild<QSpinBox *>(QStringLiteral("annotationStroke"));
     auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
-    QVERIFY(arrow && red && confirm);
+    QVERIFY(arrow && red && stroke && confirm);
     QTest::mouseClick(arrow, Qt::LeftButton);
     QVERIFY(red->isVisible());
     QTest::mouseClick(red, Qt::LeftButton);
+    stroke->setValue(8);
     QTest::mouseClick(&overlay, Qt::LeftButton, {}, QPoint(150, 140));
     QTest::mouseClick(&overlay, Qt::LeftButton, {}, QPoint(375, 140));
 
@@ -237,8 +367,10 @@ void SelectionOverlayTest::drawsArrowFromFirstClickToSecondClick()
     const QImage crop = captured.first().first().value<QImage>();
     const QColor color("#ff7d85");
     QCOMPARE(crop.pixelColor(150, 90), color);
-    QCOMPARE(crop.pixelColor(79, 85), QColor(Qt::black));
-    QCOMPARE(crop.pixelColor(286, 85), color);
+    QVERIFY(crop.pixelColor(102, 94) != color);
+    QCOMPARE(crop.pixelColor(244, 95), color);
+    QCOMPARE(crop.pixelColor(273, 97), color);
+    QCOMPARE(crop.pixelColor(79, 77), QColor(Qt::black));
 }
 
 void SelectionOverlayTest::exposesPinActionForPendingSelection()
@@ -364,6 +496,198 @@ void SelectionOverlayTest::movesResizesAndRestylesAnAnnotation()
     QCOMPARE(crop.pixelColor(208, 161), QColor("#79e5ad"));
 }
 
+void SelectionOverlayTest::distinguishesAnnotationHandles_data()
+{
+    QTest::addColumn<QString>("toolName");
+    QTest::addColumn<QPoint>("end");
+    QTest::newRow("rectangle corner") << QStringLiteral("rectangleAnnotation") << QPoint(350, 210);
+    QTest::newRow("arrow endpoint") << QStringLiteral("arrowAnnotation") << QPoint(350, 130);
+}
+
+void SelectionOverlayTest::distinguishesAnnotationHandles()
+{
+    QFETCH(QString, toolName);
+    QFETCH(QPoint, end);
+    QImage desktop(760, 420, QImage::Format_RGB32);
+    desktop.fill(Qt::black);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop);
+    overlay.resize(desktop.size());
+    overlay.show();
+    const QPoint selectionCorner(90, 65);
+    const QPoint annotationHandle(160, 130);
+    dragSelection(overlay, selectionCorner, QPoint(610, 315));
+
+    auto *tool = overlay.findChild<QPushButton *>(toolName);
+    QVERIFY(tool && tool->isVisible());
+    QTest::mouseClick(tool, Qt::LeftButton);
+    dragSelection(overlay, annotationHandle, end);
+    QTest::mouseClick(&overlay, Qt::LeftButton, {}, (annotationHandle + end) / 2);
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(&overlay, &leave);
+
+    const QImage image = overlay.grab().toImage();
+    const auto lightnessAt = [&image](const QPoint &point) {
+        return image.pixelColor((QPointF(point) * image.devicePixelRatio()).toPoint()).lightness();
+    };
+    QVERIFY(lightnessAt(selectionCorner) > 160);
+    QVERIFY(lightnessAt(annotationHandle) < 100);
+    QVERIFY(lightnessAt(annotationHandle + QPoint(5, 0)) > 160);
+    QVERIFY(lightnessAt(annotationHandle - QPoint(6, 6)) < 100);
+}
+
+void SelectionOverlayTest::annotationStrokeStepperIsReadableAndClickable()
+{
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(760, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(80, 55), QPoint(610, 315));
+    auto *line = overlay.findChild<QPushButton *>(QStringLiteral("lineAnnotation"));
+    auto *stroke = overlay.findChild<QSpinBox *>(QStringLiteral("annotationStroke"));
+    QVERIFY(line && stroke);
+    QTest::mouseClick(line, Qt::LeftButton);
+    QVERIFY(stroke->isVisible());
+
+    QStyleOptionSpinBox option;
+    option.initFrom(stroke);
+    const auto buttonCenter = [stroke, &option](QStyle::SubControl button) {
+        return stroke->style()->subControlRect(QStyle::CC_SpinBox, &option, button, stroke).center();
+    };
+    const QPoint up = buttonCenter(QStyle::SC_SpinBoxUp);
+    const QPoint down = buttonCenter(QStyle::SC_SpinBoxDown);
+    const QImage image = stroke->grab().toImage();
+    for (const QPoint center : {up, down}) {
+        const qreal ratio = image.devicePixelRatio();
+        const QPoint near = (QPointF(center - QPoint(5, 4)) * ratio).toPoint();
+        const QPoint far = (QPointF(center + QPoint(5, 4)) * ratio).toPoint();
+        int darkest = 255;
+        int lightest = 0;
+        for (int y = near.y(); y <= far.y(); ++y) {
+            for (int x = near.x(); x <= far.x(); ++x) {
+                const int lightness = image.pixelColor(x, y).lightness();
+                darkest = qMin(darkest, lightness);
+                lightest = qMax(lightest, lightness);
+            }
+        }
+        QVERIFY(darkest < 90 && lightest > 200);
+    }
+
+    const int value = stroke->value();
+    QTest::mouseClick(stroke, Qt::LeftButton, {}, up);
+    QCOMPARE(stroke->value(), value + 1);
+    QTest::mouseClick(stroke, Qt::LeftButton, {}, down);
+    QCOMPARE(stroke->value(), value);
+}
+
+void SelectionOverlayTest::editsMatchingMarkWithActiveTool()
+{
+    QImage desktop(760, 420, QImage::Format_RGB32);
+    desktop.fill(Qt::black);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop);
+    overlay.resize(desktop.size());
+    overlay.show();
+    dragSelection(overlay, QPoint(80, 55), QPoint(610, 315));
+
+    auto *line = overlay.findChild<QPushButton *>(QStringLiteral("lineAnnotation"));
+    auto *rectangle = overlay.findChild<QPushButton *>(QStringLiteral("rectangleAnnotation"));
+    auto *red = overlay.findChild<QPushButton *>(QStringLiteral("annotationRed"));
+    auto *green = overlay.findChild<QPushButton *>(QStringLiteral("annotationGreen"));
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    QVERIFY(line && rectangle && red && green && confirm);
+    QTest::mouseClick(line, Qt::LeftButton);
+    QTest::mouseClick(red, Qt::LeftButton);
+    dragSelection(overlay, QPoint(150, 140), QPoint(350, 140));
+    QTest::mouseClick(rectangle, Qt::LeftButton);
+    dragSelection(overlay, QPoint(195, 105), QPoint(305, 200));
+
+    QTest::mouseClick(line, Qt::LeftButton);
+    dragSelection(overlay, QPoint(240, 140), QPoint(240, 175));
+    QVERIFY(line->isChecked());
+    QTest::mouseClick(green, Qt::LeftButton);
+    dragSelection(overlay, QPoint(400, 230), QPoint(510, 230));
+
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QTest::mouseClick(confirm, Qt::LeftButton);
+    QCOMPARE(captured.size(), 1);
+    const QImage crop = captured.first().first().value<QImage>();
+    QCOMPARE(crop.pixelColor(160, 85), QColor(Qt::black));
+    QCOMPARE(crop.pixelColor(160, 120), QColor("#79e5ad"));
+    QCOMPARE(crop.pixelColor(160, 50), QColor("#8bb9ff"));
+    QCOMPARE(crop.pixelColor(365, 175), QColor("#ff7d85"));
+}
+
+void SelectionOverlayTest::selectsExistingTextWithTextTool()
+{
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(760, 420);
+    overlay.show();
+    overlay.activateWindow();
+    QCoreApplication::processEvents();
+    dragSelection(overlay, QPoint(85, 65), QPoint(580, 290));
+
+    auto *text = overlay.findChild<QPushButton *>(QStringLiteral("textAnnotation"));
+    auto *editor = overlay.findChild<QLineEdit *>(QStringLiteral("annotationText"));
+    QVERIFY(text && editor);
+    const QPoint origin(150, 120);
+    QTest::mouseClick(text, Qt::LeftButton);
+    QTest::mouseClick(&overlay, Qt::LeftButton, {}, origin);
+    QVERIFY(editor->isVisible());
+    QTest::keyClicks(editor, "Note");
+    QTest::keyClick(editor, Qt::Key_Return);
+    QVERIFY(!editor->isVisible());
+
+    QTest::mouseClick(&overlay, Qt::LeftButton, {}, origin + QPoint(8, 8));
+    QVERIFY(!editor->isVisible());
+    QVERIFY(text->isChecked());
+    QTest::keyClick(&overlay, Qt::Key_Delete);
+    QTest::mouseClick(&overlay, Qt::LeftButton, {}, origin + QPoint(8, 8));
+    QVERIFY(editor->isVisible());
+}
+
+void SelectionOverlayTest::extractsAndCopiesTextFromCaptureToolbar()
+{
+    if (!hasOfflineRecognitionRuntime()) {
+        QSKIP("需要本地 OCR 组件");
+    }
+
+    const QImage document = recognitionDocument();
+    QVERIFY(!document.isNull());
+    const QPoint origin(50, 100);
+    QImage desktop(1000, 620, QImage::Format_RGB32);
+    desktop.fill(Qt::black);
+    QPainter painter(&desktop);
+    painter.drawImage(origin, document);
+    painter.end();
+
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop);
+    overlay.resize(desktop.size());
+    overlay.show();
+    dragSelection(overlay, origin, origin + QPoint(document.width(), document.height()));
+
+    auto *extract = overlay.findChild<QPushButton *>(QStringLiteral("extractSelectionText"));
+    auto *toolbar = overlay.findChild<QWidget *>(QStringLiteral("selectionTools"));
+    auto *panel = overlay.findChild<TextRecognitionPanel *>();
+    QVERIFY(extract && extract->isVisible() && toolbar && panel);
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QTest::mouseClick(extract, Qt::LeftButton);
+    QVERIFY(panel->isVisible());
+    QVERIFY(!toolbar->isVisible());
+    QVERIFY(overlay.rect().contains(panel->geometry()));
+
+    auto *source = panel->findChild<QPlainTextEdit *>(QStringLiteral("ocrResultText"));
+    auto *copy = panel->findChild<QPushButton *>(QStringLiteral("copyRecognition"));
+    auto *close = panel->findChild<QPushButton *>(QStringLiteral("closeRecognition"));
+    QVERIFY(source && copy && close);
+    QTRY_VERIFY_WITH_TIMEOUT(source->isVisible(), 15000);
+    QVERIFY(source->toPlainText().contains(QStringLiteral("screenshot"), Qt::CaseInsensitive));
+    QTest::mouseClick(copy, Qt::LeftButton);
+    QCOMPARE(QApplication::clipboard()->text(), source->toPlainText());
+
+    QTest::mouseClick(close, Qt::LeftButton);
+    QVERIFY(!panel->isVisible());
+    QVERIFY(toolbar->isVisible());
+    QCOMPARE(captured.size(), 0);
+}
+
 void SelectionOverlayTest::highlightsAndSelectsTheTopWindow()
 {
     QImage desktop(640, 450, QImage::Format_RGB32);
@@ -419,14 +743,13 @@ void SelectionOverlayTest::slidesToolbarHighlightAfterDwell()
     auto *first = overlay.findChild<QPushButton *>("pointerAnnotation");
     auto *second = overlay.findChild<QPushButton *>("textAnnotation");
     QVERIFY(toolbar && first && second);
-    QCOMPARE(first->size(), QSize(42, 45));
     const auto enter = [&overlay](QPushButton *button) {
         const QPoint center = button->rect().center();
         QEnterEvent event(center, button->mapTo(&overlay, center), button->mapToGlobal(center));
         QApplication::sendEvent(button, &event);
     };
-    const QPoint beforePoint = first->geometry().center() - QPoint(16, 0);
-    const QPoint afterPoint = second->geometry().center() + QPoint(16, 0);
+    const QPoint beforePoint = first->geometry().center() - QPoint(first->width() / 2 - 4, 0);
+    const QPoint afterPoint = second->geometry().center() + QPoint(second->width() / 2 - 4, 0);
     const QPoint gap((first->geometry().right() + second->geometry().left()) / 2, beforePoint.y());
     const auto sample = [toolbar](const QPoint &point) {
         const QPixmap image = toolbar->grab();
