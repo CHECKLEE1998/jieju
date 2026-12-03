@@ -93,9 +93,11 @@ TextRecognitionPanel::TextRecognitionPanel(QWidget *parent)
     auto *layout = new QVBoxLayout(this);
     auto *header = new QHBoxLayout;
     auto *title = new QLabel(tr("提取文字"), this);
+    title->setObjectName(QStringLiteral("recognitionTitle"));
     QFont titleFont = title->font();
     titleFont.setBold(true);
     title->setFont(titleFont);
+    m_close->setObjectName(QStringLiteral("closeRecognition"));
     m_close->setToolTip(tr("关闭识别结果"));
     m_close->setAccessibleName(m_close->toolTip());
     header->addWidget(title, 1);
@@ -112,13 +114,15 @@ TextRecognitionPanel::TextRecognitionPanel(QWidget *parent)
     noticeLayout->addWidget(m_dots, 0, Qt::AlignHCenter);
     noticeLayout->addWidget(m_status);
     noticeLayout->addStretch(1);
-    layout->addWidget(m_notice, 1);
     m_notice->hide();
 
     m_result->setObjectName(QStringLiteral("ocrResultText"));
     m_result->setAccessibleName(tr("识别结果"));
     layout->addWidget(m_result, 1);
+    m_copy->setObjectName(QStringLiteral("copyRecognition"));
+    m_copy->setEnabled(false);
     layout->addWidget(m_copy, 0, Qt::AlignRight);
+    layout->addWidget(m_notice, 1);
 
     connect(m_close, &QPushButton::clicked, this, &TextRecognitionPanel::dismiss);
     connect(m_copy, &QPushButton::clicked, this, [this] {
@@ -172,9 +176,9 @@ void TextRecognitionPanel::recognize(const QImage &image)
     if (m_process.state() != QProcess::NotRunning) {
         return;
     }
-    m_result->clear();
     m_result->hide();
     m_copy->hide();
+    m_result->clear();
     setStatus(tr("正在提取文字"), true);
     const QRect bounds = parentWidget()->rect().adjusted(12, 12, -12, -12);
     const QSize panelSize = QSize(440, 296).boundedTo(bounds.size());
@@ -193,9 +197,12 @@ void TextRecognitionPanel::recognize(const QImage &image)
     QStringList arguments{QStringLiteral("stdin"), QStringLiteral("stdout"),
                           QStringLiteral("-l"), QStringLiteral("chi_sim+eng"),
                           QStringLiteral("--psm"), QStringLiteral("11")};
-    if (QFileInfo(bundled).isExecutable()) {
+    const bool hasBundledEngine = QFileInfo(bundled).isExecutable();
+    m_process.setWorkingDirectory(hasBundledEngine ? bundle.absolutePath() : QString());
+    if (hasBundledEngine) {
         engine = bundled;
-        arguments << QStringLiteral("--tessdata-dir") << bundle.filePath(QStringLiteral("tessdata"));
+        // 避免 Windows 上的识别引擎解析包含中文的绝对路径。
+        arguments << QStringLiteral("--tessdata-dir") << QStringLiteral("tessdata");
     }
     if (engine.isEmpty()) {
         setStatus(tr("找不到文字识别组件。请使用包含 OCR 组件的发布包。"));

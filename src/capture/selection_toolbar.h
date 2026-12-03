@@ -8,16 +8,18 @@
 #include <QVariantAnimation>
 
 class QGridLayout;
+class QPainter;
 class QPushButton;
 
 class SelectionToolbar final : public QFrame
 {
 public:
-    static constexpr int iconSize = 25;
+    static constexpr int iconSize = 22;
     static constexpr int cornerRadius = 13;
 
     explicit SelectionToolbar(QWidget *parent);
     void addButton(QPushButton *button);
+    void addSeparator();
     void setOptions(QWidget *options);
     void fitWidth(int available);
     void hover(QPushButton *button);
@@ -27,6 +29,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    void paintSeparator(QPainter &painter) const;
     void moveHighlight();
     QRectF highlightBounds() const;
 
@@ -39,4 +42,5 @@ private:
     QRectF m_to;
     qreal m_progress = 1;
     int m_columns = 0;
+    int m_separatorIndex = 0;
 };
