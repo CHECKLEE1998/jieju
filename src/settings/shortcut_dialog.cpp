@@ -4,6 +4,7 @@
 #include "ui/window_chrome.h"
 #include "update/app_updater.h"
 
+#include <QButtonGroup>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
@@ -52,6 +53,27 @@ ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater
     heading->addWidget(title, 1);
     heading->addWidget(header->makeCloseButton());
     layout->addWidget(header);
+
+    auto *appearance = new QHBoxLayout;
+    auto *appearanceLabel = new QLabel(tr("外观"), this);
+    appearanceLabel->setObjectName(QStringLiteral("settingsTitle"));
+    appearance->addWidget(appearanceLabel, 1);
+    auto *themes = new QButtonGroup(this);
+    const auto addTheme = [this, appearance, themes](AppTheme theme, const QString &text, const QString &name) {
+        auto *button = new QPushButton(text, this);
+        button->setObjectName(name);
+        button->setProperty("glassButton", true);
+        button->setProperty("appearanceOption", true);
+        button->setAutoDefault(false);
+        button->setCheckable(true);
+        button->setChecked(appTheme() == theme);
+        themes->addButton(button, static_cast<int>(theme));
+        appearance->addWidget(button);
+    };
+    addTheme(AppTheme::Dark, tr("深色"), QStringLiteral("darkTheme"));
+    addTheme(AppTheme::Light, tr("浅色"), QStringLiteral("lightTheme"));
+    connect(themes, &QButtonGroup::idClicked, this, [](int id) { setAppTheme(static_cast<AppTheme>(id)); });
+    layout->addLayout(appearance);
 
     auto *label = new QLabel(tr("截图快捷键"), this);
     label->setObjectName(QStringLiteral("settingsTitle"));
