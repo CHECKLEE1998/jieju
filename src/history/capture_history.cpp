@@ -1,22 +1,30 @@
 #include "capture_history.h"
+#include "output/png_files.h"
 
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QImageReader>
 #include <QPainter>
-#include <QSaveFile>
-#include <QUuid>
 
 #include <algorithm>
+
+namespace {
+bool newestFirst(const QFileInfo &left, const QFileInfo &right)
+{
+    const auto leftTime = left.lastModified();
+    const auto rightTime = right.lastModified();
+    return leftTime != rightTime ? leftTime > rightTime : left.fileName() > right.fileName();
+}
+}
 
 CaptureHistory::CaptureHistory(const QString &directory, QObject *parent)
     : QAbstractListModel(parent), m_directory(directory)
 {
     if (!m_directory.isEmpty()) {
         m_files = QDir(m_directory).entryInfoList({QStringLiteral("*.png")},
-                                                 QDir::Files | QDir::NoSymLinks,
-                                                 QDir::Name | QDir::Reversed);
+                                                 QDir::Files | QDir::NoSymLinks);
+        std::sort(m_files.begin(), m_files.end(), newestFirst);
     }
 }
 
@@ -90,33 +98,34 @@ QVariant CaptureHistory::data(const QModelIndex &index, int role) const
 
 QModelIndex CaptureHistory::store(const QImage &image)
 {
-    if (image.isNull() || m_directory.isEmpty() || !QDir().mkpath(m_directory)) {
+    if (image.isNull() || m_directory.isEmpty()) {
         return {};
     }
 
-    const QString name = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz_"))
-        + QUuid::createUuid().toString(QUuid::WithoutBraces) + QStringLiteral(".png");
-    const QString path = QDir(m_directory).filePath(name);
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) {
+    const QString path = PngFiles::saveNew(QDir(m_directory), image);
+    if (path.isEmpty()) {
         return {};
     }
 
-    const auto position = std::lower_bound(m_files.cbegin(), m_files.cend(), name,
-                                            [](const QFileInfo &file, const QString &name) {
-        return file.fileName() > name;
-    });
+    const QFileInfo file(path);
+    const auto position = std::lower_bound(m_files.cbegin(), m_files.cend(), file, newestFirst);
     const int row = int(position - m_files.cbegin());
     beginInsertRows({}, row, row);
-    m_files.insert(row, QFileInfo(path));
+    m_files.insert(row, file);
     endInsertRows();
     return index(row, 0);
 }
 
-QImage CaptureHistory::image(const QModelIndex &index) const
+QFileInfo CaptureHistory::file(const QModelIndex &index) const
 {
     if (!index.isValid() || index.model() != this || index.row() >= m_files.size()) {
         return {};
     }
-    return QImageReader(m_files.at(index.row()).absoluteFilePath(), "png").read();
+    return m_files.at(index.row());
+}
+
+QImage CaptureHistory::image(const QModelIndex &index) const
+{
+    const QFileInfo source = file(index);
+    return source.filePath().isEmpty() ? QImage() : QImageReader(source.absoluteFilePath(), "png").read();
 }
