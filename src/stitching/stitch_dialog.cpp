@@ -38,12 +38,12 @@ Qt::CursorShape handleCursor(int corner)
     return corner % 2 == 0 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor;
 }
 
-QPixmap transparencyTile()
+QPixmap transparencyTile(const QPalette &palette)
 {
     QPixmap tile(16, 16);
-    tile.fill(QColor("#303137"));
+    tile.fill(palette.color(QPalette::AlternateBase));
     QPainter painter(&tile);
-    const QColor alternate("#393b42");
+    const QColor alternate = palette.color(QPalette::Button);
     painter.fillRect(0, 0, 8, 8, alternate);
     painter.fillRect(8, 8, 8, 8, alternate);
     painter.end();
@@ -55,7 +55,7 @@ class StitchDialog::Preview final : public QWidget
 {
 public:
     Preview(const QList<QImage> &images, StitchDialog *dialog)
-        : QWidget(dialog), m_dialog(dialog), m_tile(transparencyTile()), m_inputValid(images.size() >= 2)
+        : QWidget(dialog), m_dialog(dialog), m_tile(transparencyTile(palette())), m_inputValid(images.size() >= 2)
     {
         setObjectName(QStringLiteral("stitchPreview"));
         setAccessibleName(StitchDialog::tr("拼接预览"));
@@ -130,7 +130,7 @@ protected:
 
         const QTransform transform = previewTransform();
         const QRectF bounds = transform.mapRect(QRectF(0, 0, m_width, m_height));
-        painter.fillRect(bounds.adjusted(-1, -1, 1, 1), QColor("#666872"));
+        painter.fillRect(bounds.adjusted(-1, -1, 1, 1), palette().mid());
         painter.drawTiledPixmap(bounds, m_tile);
         drawImages(painter, transform);
 
@@ -138,7 +138,7 @@ protected:
             return;
         }
         const QRectF selected = transform.mapRect(m_items.at(m_selected).placement);
-        const QColor accent("#86b7ff");
+        const QColor accent = palette().color(QPalette::Link);
         if (m_swapTarget >= 0) {
             const QRectF target = transform.mapRect(m_items.at(m_swapTarget).placement);
             painter.fillRect(target, QColor(134, 183, 255, 50));
@@ -413,7 +413,6 @@ StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
     layout->addWidget(m_preview, 1);
 
     m_error->setObjectName(QStringLiteral("stitchError"));
-    m_error->setStyleSheet(QStringLiteral("color: #ffc2bc;"));
     m_error->setWordWrap(true);
     layout->addWidget(m_error);
 
@@ -425,13 +424,6 @@ StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
     m_save->setText(tr("保存到历史"));
     m_save->setObjectName(QStringLiteral("stitchSave"));
     m_save->setDefault(true);
-    m_save->setStyleSheet(QStringLiteral(R"(
-        QPushButton#stitchSave { background: #385987; border-color: #618bbf; font-weight: 600; }
-        QPushButton#stitchSave:hover { background: #41669a; }
-        QPushButton#stitchSave:pressed { background: #324f79; }
-        QPushButton#stitchSave:focus { border-color: #86b7ff; }
-        QPushButton#stitchSave:disabled { color: #888b94; background: #2d3037; border-color: #464953; }
-    )"));
     layout->addWidget(actions);
 
     connect(vertical, &QRadioButton::toggled, this, [this](bool checked) { m_preview->setVertical(checked); });
