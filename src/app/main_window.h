@@ -4,6 +4,7 @@
 #include "capture/desktop_capture.h"
 #include "pins/pinned_images.h"
 #include "settings/global_capture_shortcut.h"
+#include "update/app_updater.h"
 
 #include <QWidget>
 
@@ -21,6 +22,7 @@ class MainWindow final : public QWidget
 
 public:
     MainWindow();
+    void showHome();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -31,7 +33,6 @@ private:
     enum class CaptureOrigin { Home, Minimized, Tray };
 
     void setupTray();
-    void showHome();
     void startCapture();
     void restoreWindow(const QString &status = {});
     void cancelCapture();
@@ -52,6 +53,7 @@ private:
     DesktopCapture m_capture;
     CaptureHistory m_history;
     GlobalCaptureShortcut m_globalShortcut;
+    AppUpdater m_updater;
     PinnedImages m_pins;
     QPersistentModelIndex m_previewEntry;
     QListView *m_historyView;

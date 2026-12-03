@@ -55,6 +55,10 @@ QPushButton *makeButton(const QString &text, ToolGlyph glyph, const QColor &colo
 MainWindow::MainWindow()
     : m_history(historyDirectory())
 {
+    connect(&m_updater, &AppUpdater::installStarted, this, [this] {
+        m_quitting = true;
+        QApplication::quit();
+    });
     setWindowTitle(tr("截居"));
     setMinimumWidth(450);
     m_acrylic = enableWindowBackdrop(*this);
@@ -389,6 +393,9 @@ void MainWindow::pinCapture(const QImage &image, const QRect &geometry)
         showMinimized();
     }
     m_pins.show(image, geometry);
+    if (!m_history.store(image).isValid()) {
+        setStatus(tr("无法将贴图保存到截图历史。"));
+    }
 }
 
 void MainWindow::pinHistoryImage(const QImage &image)
@@ -405,8 +412,14 @@ void MainWindow::pinHistoryImage(const QImage &image)
 
 void MainWindow::openSettings()
 {
-    ShortcutDialog dialog(m_captureShortcut->key(),
+    ShortcutDialog dialog(m_captureShortcut->key(), m_updater,
                           [this](const QKeySequence &key) { return saveCaptureShortcut(key); }, this);
+    const QRect available = screen()->availableGeometry();
+    QRect placement(QPoint{}, dialog.size().boundedTo(available.size()));
+    placement.moveCenter(frameGeometry().center());
+    placement.moveLeft(qBound(available.left(), placement.left(), available.right() - placement.width() + 1));
+    placement.moveTop(qBound(available.top(), placement.top(), available.bottom() - placement.height() + 1));
+    dialog.setGeometry(placement);
     m_captureShortcut->setEnabled(false);
     dialog.exec();
     m_captureShortcut->setEnabled(m_globalShortcut.shortcut().isEmpty());
