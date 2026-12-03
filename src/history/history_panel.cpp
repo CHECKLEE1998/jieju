@@ -191,7 +191,9 @@ HistoryPanel::HistoryPanel(CaptureHistory &history, QWidget *parent)
     : QFrame(parent), m_history(history),
       m_view(new HistoryList(this, [this](const QModelIndex &index) { removeEntry(index); },
                              [this](const QModelIndex &index) { pinEntry(index); })),
-      m_clear(new QPushButton(tr("清空"), this)), m_entries(new QStackedLayout)
+      m_clear(new QPushButton(tr("清空"), this)),
+      m_selectionHint(new QLabel(tr("按住 Alt 点击，或拖动框选多张。"), this)),
+      m_entries(new QStackedLayout)
 {
     setObjectName(QStringLiteral("historyPanel"));
     setMinimumWidth(290);
@@ -200,15 +202,20 @@ HistoryPanel::HistoryPanel(CaptureHistory &history, QWidget *parent)
     layout->setSpacing(8);
 
     auto *header = new QHBoxLayout;
+    auto *headings = new QVBoxLayout;
+    headings->setContentsMargins(4, 0, 0, 0);
+    headings->setSpacing(1);
     auto *title = new QLabel(tr("截图历史"), this);
     title->setObjectName(QStringLiteral("historyTitle"));
-    title->setContentsMargins(4, 0, 0, 0);
     title->setMinimumHeight(26);
-    header->addWidget(title);
-    header->addStretch();
+    headings->addWidget(title);
+    m_selectionHint->setObjectName(QStringLiteral("historySelectionHint"));
+    m_selectionHint->setWordWrap(true);
+    headings->addWidget(m_selectionHint);
+    header->addLayout(headings, 1);
     m_clear->setObjectName(QStringLiteral("clearHistory"));
     m_clear->setCursor(Qt::PointingHandCursor);
-    header->addWidget(m_clear);
+    header->addWidget(m_clear, 0, Qt::AlignTop);
     layout->addLayout(header);
 
     m_view->setModel(&m_history);
@@ -247,6 +254,7 @@ void HistoryPanel::refreshEmptyState()
     const bool hasEntries = m_history.rowCount() > 0;
     m_entries->setCurrentIndex(hasEntries ? 0 : 1);
     m_clear->setVisible(hasEntries);
+    m_selectionHint->setVisible(m_history.rowCount() >= 2);
     static_cast<HistoryList *>(m_view)->resetHover();
     emit stitchAvailabilityChanged(m_view->selectionModel()->selectedRows().size() >= 2);
 }
