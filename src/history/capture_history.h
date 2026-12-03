@@ -15,6 +15,7 @@ public:
     bool removeRows(int row, int count, const QModelIndex &parent = {}) override;
     QVariant data(const QModelIndex &index, int role) const override;
     QModelIndex store(const QImage &image);
+    QFileInfo file(const QModelIndex &index) const;
     QImage image(const QModelIndex &index) const;
 
 private:

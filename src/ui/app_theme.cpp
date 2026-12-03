@@ -6,6 +6,7 @@
 #include <QEvent>
 #include <QFontDatabase>
 #include <QPainter>
+#include <QPainterPath>
 #include <QProxyStyle>
 #include <QSettings>
 #include <QStyleHints>
@@ -86,12 +87,9 @@ constexpr auto appStyle = R"(
     QPushButton#stitchSave:pressed { background: palette(highlight); }
     QPushButton[glassButton="true"]:disabled, QDialogButtonBox QPushButton:disabled { color: %1; }
     QPushButton#stitchSave:disabled { color: %1; background: palette(button); border-color: palette(mid); }
-    QPushButton#saveShortcut { background: palette(button); color: palette(button-text);
-        border-color: palette(mid); font-weight: 600; }
-    QPushButton#saveShortcut:hover { background: palette(midlight); }
-    QPushButton#saveShortcut:pressed { background: palette(highlight); }
-    QPushButton[glassButton="true"]:focus, QDialogButtonBox QPushButton:focus,
-    QPushButton#saveShortcut:focus { border: 2px solid palette(link); padding: 0 11px; }
+    QPushButton#saveShortcut { font-weight: 600; }
+    QPushButton[glassButton="true"]:focus, QDialogButtonBox QPushButton:focus {
+        border: 2px solid palette(link); padding: 0 11px; }
     QPushButton#windowClose:hover, QPushButton#clearHistory:hover,
     QToolButton#deleteHistoryEntry:hover, QPushButton#confirmClearHistory:hover {
         color: #fff5f5; background: #E81123; border-color: #E81123; }
@@ -211,9 +209,9 @@ void setAppTheme(AppTheme theme)
 
 bool enableWindowBackdrop(QWidget &window)
 {
+    window.setAttribute(Qt::WA_TranslucentBackground);
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == QStringLiteral("windows")) {
-        window.setAttribute(Qt::WA_TranslucentBackground);
         window.setProperty("jiejuBackdrop", true);
         const auto nativeWindow = reinterpret_cast<HWND>(window.winId());
         constexpr DWORD systemBackdropType = 38;
@@ -235,14 +233,20 @@ void paintWindowBackdrop(QWidget &window, bool acrylic)
 {
     QPainter painter(&window);
     painter.setCompositionMode(QPainter::CompositionMode_Source);
-    QLinearGradient tint(0, 0, window.width(), window.height());
-    const bool modal = window.isModal();
+    painter.fillRect(window.rect(), Qt::transparent);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QLinearGradient tint(0, 0, 1, 1);
+    tint.setCoordinateMode(QGradient::ObjectMode);
     if (appTheme() == AppTheme::Light) {
-        tint.setColorAt(0, acrylic ? QColor(247, 249, 253, modal ? 245 : 224) : QColor("#f7f9fd"));
-        tint.setColorAt(1, acrylic ? QColor(225, 233, 244, modal ? 247 : 230) : QColor("#e1e9f4"));
+        tint.setColorAt(0, acrylic ? QColor(247, 249, 253, 224) : QColor("#f7f9fd"));
+        tint.setColorAt(1, acrylic ? QColor(225, 233, 244, 230) : QColor("#e1e9f4"));
     } else {
-        tint.setColorAt(0, acrylic ? QColor(39, 40, 45, modal ? 215 : 184) : QColor("#2c2d32"));
-        tint.setColorAt(1, acrylic ? QColor(23, 24, 27, modal ? 228 : 204) : QColor("#1b1c20"));
+        tint.setColorAt(0, acrylic ? QColor(39, 40, 45, 184) : QColor("#2c2d32"));
+        tint.setColorAt(1, acrylic ? QColor(23, 24, 27, 204) : QColor("#1b1c20"));
     }
-    painter.fillRect(window.rect(), tint);
+    constexpr qreal cornerRadius = 12;
+    QPainterPath surface;
+    const qreal radius = window.isMaximized() ? 0 : cornerRadius;
+    surface.addRoundedRect(window.rect(), radius, radius);
+    painter.fillPath(surface, tint);
 }

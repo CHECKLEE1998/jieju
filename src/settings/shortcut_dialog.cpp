@@ -31,7 +31,7 @@ bool isCaptureShortcutAvailable(const QKeySequence &shortcut)
 
 ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater,
                                std::function<QString(const QKeySequence &)> saveShortcut, QWidget *parent)
-    : QDialog(parent, Qt::Popup | Qt::FramelessWindowHint),
+    : QDialog(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::CustomizeWindowHint),
       m_editor(new QKeySequenceEdit(shortcut, this)), m_error(new QLabel(this)),
       m_messages(new QStackedLayout),
       m_saveShortcut(std::move(saveShortcut))
@@ -171,7 +171,7 @@ ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater
 
     adjustSize();
     m_acrylic = enableWindowBackdrop(*this);
-    applyCustomWindowFrame(*this);
+    applyCustomWindowFrame(*this, false);
     m_editor->setFocus(Qt::OtherFocusReason);
 }
 
@@ -203,7 +203,7 @@ void ShortcutDialog::accept()
 
 bool ShortcutDialog::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
 {
-    return (eventType == "windows_generic_MSG" && handleCustomWindowFrame(message, result))
+    return (eventType == "windows_generic_MSG" && handleCustomWindowFrame(message, result, false))
         || QDialog::nativeEvent(eventType, message, result);
 }
 

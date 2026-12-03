@@ -4,17 +4,22 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QStyleOptionSpinBox>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 namespace {
@@ -65,7 +70,9 @@ class SelectionOverlayTest : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
     void waitsForConfirmation();
+    void downloadsSelectionAndKeepsItOpen();
     void cancelsPendingSelection();
     void cancelsOnRightButtonRelease_data();
     void cancelsOnRightButtonRelease();
@@ -116,6 +123,50 @@ void SelectionOverlayTest::waitsForConfirmation()
     QCOMPARE(crop.size(), QSize(50, 40));
     QCOMPARE(crop.pixelColor(0, 0), QColor(Qt::green));
     QCOMPARE(QApplication::clipboard()->image(), crop);
+    const auto urls = QApplication::clipboard()->mimeData()->urls();
+    QCOMPARE(urls.size(), 1);
+    const QFileInfo file(urls.constFirst().toLocalFile());
+    QVERIFY(file.fileName().startsWith(QStringLiteral("JieJu-")));
+    QCOMPARE(file.suffix(), QStringLiteral("png"));
+    QCOMPARE(QImage(file.absoluteFilePath()).convertToFormat(crop.format()), crop);
+}
+
+void SelectionOverlayTest::downloadsSelectionAndKeepsItOpen()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const bool usedWidgetDialogs = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restoreDialogs = qScopeGuard([usedWidgetDialogs] {
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, usedWidgetDialogs);
+    });
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(400, 300);
+    overlay.show();
+    dragSelection(overlay, QPoint(80, 60), QPoint(130, 100));
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QSignalSpy cancelled(&overlay, &SelectionOverlay::cancelled);
+    auto *download = overlay.findChild<QPushButton *>(QStringLiteral("downloadSelection"));
+    QVERIFY(download && download->isVisible());
+
+    const QString path = directory.filePath(QStringLiteral("capture"));
+    QString suggestedName;
+    QTimer::singleShot(0, &overlay, [&] {
+        if (auto *dialog = overlay.findChild<QFileDialog *>()) {
+            suggestedName = QFileInfo(dialog->selectedFiles().value(0)).fileName();
+            dialog->selectFile(path);
+            QMetaObject::invokeMethod(dialog, "accept");
+        }
+    });
+    download->click();
+
+    QVERIFY(suggestedName.startsWith(QStringLiteral("JieJu-")));
+    const QImage image(path + QStringLiteral(".png"));
+    QCOMPARE(image.size(), QSize(50, 40));
+    QCOMPARE(image.pixelColor(0, 0), QColor(Qt::green));
+    QCOMPARE(captured.size(), 0);
+    QCOMPARE(cancelled.size(), 0);
+    QVERIFY(overlay.isVisible() && download->isVisible());
 }
 
 void SelectionOverlayTest::cancelsPendingSelection()
@@ -219,14 +270,24 @@ void SelectionOverlayTest::keepsCaptureToolbarCompact()
     auto *first = overlay.findChild<QPushButton *>(QStringLiteral("pointerAnnotation"));
     auto *last = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
     auto *extract = overlay.findChild<QPushButton *>(QStringLiteral("extractSelectionText"));
+    auto *pin = overlay.findChild<QPushButton *>(QStringLiteral("pinSelection"));
     QVERIFY(toolbar && toolbar->isVisible());
     QVERIFY(first && first->isVisible());
     QVERIFY(last && last->isVisible());
     QVERIFY(extract && extract->isVisible());
+    QVERIFY(pin && pin->isVisible());
     QCOMPARE(extract->size(), first->size());
     QCOMPARE(first->y(), last->y());
     QVERIFY(toolbar->width() <= 501);
-    QVERIFY(toolbar->height() <= 50);
+    auto *download = toolbar->findChild<QPushButton *>(QStringLiteral("downloadSelection"));
+    QVERIFY(download && download->isVisible());
+    QCOMPARE(download->size(), pin->size());
+    QCOMPARE(download->iconSize(), pin->iconSize());
+    QVERIFY(download->text().isEmpty() && !download->icon().isNull());
+    QCOMPARE(download->toolTip(), QStringLiteral("下载 PNG（Ctrl+S）"));
+    QCOMPARE(download->y(), pin->y());
+    QCOMPARE(download->x() - pin->geometry().right(), 4);
+    QVERIFY(toolbar->height() <= 90);
 }
 
 void SelectionOverlayTest::separatesAnnotationAndCaptureTools_data()
@@ -258,8 +319,14 @@ void SelectionOverlayTest::separatesAnnotationAndCaptureTools()
 
     const auto *arrow = overlay.findChild<QPushButton *>(QStringLiteral("arrowAnnotation"));
     const auto *extract = overlay.findChild<QPushButton *>(QStringLiteral("extractSelectionText"));
+    const auto *pin = overlay.findChild<QPushButton *>(QStringLiteral("pinSelection"));
+    const auto *download = overlay.findChild<QPushButton *>(QStringLiteral("downloadSelection"));
     QVERIFY(arrow && arrow->isVisible());
     QVERIFY(extract && extract->isVisible());
+    QVERIFY(pin && pin->isVisible());
+    QVERIFY(download && download->isVisible());
+    QCOMPARE(download->y(), pin->y());
+    QCOMPARE(download->x() - pin->geometry().right(), 4);
     const QRect a = arrow->geometry();
     const QRect b = extract->geometry();
     QCOMPARE(a.top() != b.top(), wraps);
