@@ -1,5 +1,6 @@
 #include "image_preview.h"
 
+#include <QEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -13,9 +14,25 @@ ImagePreview::ImagePreview(QWidget *parent)
     setMinimumHeight(180);
     setAccessibleName(tr("截图预览"));
     setToolTip(tr("滚轮缩放 · 拖动平移 · 双击复位"));
+    refreshGrid();
+}
+
+void ImagePreview::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange) {
+        refreshGrid();
+        update();
+    }
+}
+
+void ImagePreview::refreshGrid()
+{
     m_grid.fill(Qt::transparent);
     QPainter painter(&m_grid);
-    painter.setPen(QColor(203, 207, 215, 31));
+    QColor dot = palette().color(QPalette::WindowText);
+    dot.setAlpha(31);
+    painter.setPen(dot);
     painter.drawPoint(10, 10);
 }
 
@@ -45,8 +62,8 @@ void ImagePreview::paintEvent(QPaintEvent *)
     painter.setClipPath(canvas);
 
     QLinearGradient background(rect().topLeft(), rect().bottomRight());
-    background.setColorAt(0, QColor("#25262b"));
-    background.setColorAt(1, QColor("#191a1e"));
+    background.setColorAt(0, palette().color(QPalette::Window));
+    background.setColorAt(1, palette().color(QPalette::Base));
     painter.fillRect(rect(), background);
     painter.drawTiledPixmap(rect(), m_grid);
 
@@ -56,7 +73,7 @@ void ImagePreview::paintEvent(QPaintEvent *)
 
     const QRectF imageBounds = displayedImage();
     painter.setClipRect(imageViewport(), Qt::IntersectClip);
-    painter.fillRect(imageBounds.adjusted(-1, -1, 1, 1), QColor("#666872"));
+    painter.fillRect(imageBounds.adjusted(-1, -1, 1, 1), palette().mid());
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     painter.drawImage(imageBounds, m_image);
 }

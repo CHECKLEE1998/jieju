@@ -13,7 +13,8 @@
 
 QPushButton *WindowHeader::makeCloseButton()
 {
-    auto *close = new QPushButton(toolIcon(ToolGlyph::Cancel, QColor("#e0e1e6")), QString(), this);
+    auto *close = new QPushButton(this);
+    setThemedToolIcon(*close, ToolGlyph::Cancel);
     close->setObjectName(QStringLiteral("windowClose"));
     close->setAccessibleName(tr("关闭窗口"));
     close->setToolTip(close->accessibleName());
