@@ -28,9 +28,6 @@
 #include <utility>
 
 namespace {
-const QColor toolColor("#e0e1e6");
-const QColor activeToolColor("#8bb9ff");
-
 ToolGlyph annotationGlyph(AnnotationTool tool)
 {
     switch (tool) {
@@ -80,13 +77,15 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     m_toolHint->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_toolHint->setAlignment(Qt::AlignCenter);
     m_toolHint->setStyleSheet(QStringLiteral(R"(
-        QLabel { color: #f2f2f4; background: #292b31; border: 1px solid #515562;
+        QLabel { color: palette(window-text); background: palette(alternate-base); border: 1px solid palette(mid);
                  border-radius: 6px; padding: 4px 8px; }
     )"));
     m_toolHint->hide();
     m_toolbar->setOptions(m_options);
     m_annotationButtons->setExclusive(false);
-    const auto addAnnotation = [this](AnnotationTool tool, const QString &name, const QString &label) {
+    const QColor toolColor = palette().color(QPalette::WindowText);
+    const bool light = palette().color(QPalette::Window).lightness() > 128;
+    const auto addAnnotation = [this, toolColor](AnnotationTool tool, const QString &name, const QString &label) {
         auto *button = selectionButton(m_toolbar, name, annotationGlyph(tool), toolColor, label, label);
         button->setCheckable(true);
         m_annotationButtons->addButton(button, static_cast<int>(tool));
@@ -106,9 +105,9 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     auto *scroll = selectionButton(m_toolbar, QStringLiteral("scrollSelection"), ToolGlyph::ScrollCapture,
                                    toolColor, tr("长截图"), tr("长截图"));
     auto *cancel = selectionButton(m_toolbar, QStringLiteral("cancelSelection"), ToolGlyph::Cancel,
-                                   QColor("#ff8b90"), tr("取消截图"), tr("取消截图（Esc）"));
+                                   QColor(light ? "#b31f36" : "#ff8b90"), tr("取消截图"), tr("取消截图（Esc）"));
     auto *confirm = selectionButton(m_toolbar, QStringLiteral("confirmSelection"), ToolGlyph::Confirm,
-                                    QColor("#79e5ad"), tr("确认并复制截图"), tr("确认并复制截图（Enter）"));
+                                    QColor(light ? "#147344" : "#79e5ad"), tr("确认并复制截图"), tr("确认并复制截图（Enter）"));
     auto *pin = selectionButton(m_toolbar, QStringLiteral("pinSelection"), ToolGlyph::Pin,
                                 toolColor, tr("贴到桌面"), tr("贴到桌面（P）"));
     for (auto *button : {extract, scroll, pin, cancel, confirm}) {
@@ -121,7 +120,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     m_textEditor->setPlaceholderText(tr("输入文字，按 Enter 添加"));
     m_textEditor->setAccessibleName(tr("截图标注文字"));
     m_textEditor->setStyleSheet(QStringLiteral(R"(
-        QLineEdit { color: #f2f2f4; background: #202125; border: 1px solid #8bb9ff;
+        QLineEdit { color: palette(text); background: palette(base); border: 1px solid palette(link);
                     border-radius: 5px; padding: 3px 6px; }
     )"));
     m_textEditor->hide();
@@ -289,7 +288,7 @@ void SelectionOverlay::paintEvent(QPaintEvent *)
         painter.restore();
         drawSelectionFrame(painter, selection);
     } else if (!hovered.isEmpty()) {
-        painter.setPen(QPen(activeToolColor, ResizeHandles::frameWidth));
+        painter.setPen(QPen(palette().color(QPalette::Link), ResizeHandles::frameWidth));
         painter.drawRect(hovered.adjusted(1, 1, -1, -1));
     }
     if (!m_sizeEditor->isVisible()) {
@@ -398,10 +397,10 @@ void SelectionOverlay::drawHint(QPainter &painter, const QRectF &selection) cons
     const int y = centered ? 24 : (selectionTop >= 36 ? selectionTop - 34 : selectionTop + 6);
     const QRectF hint(x, y, hintWidth, 28);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QColor("#54565f"));
-    painter.setBrush(QColor(31, 32, 36, 235));
+    painter.setPen(palette().color(QPalette::Mid));
+    painter.setBrush(palette().alternateBase());
     painter.drawRoundedRect(hint, 7, 7);
-    painter.setPen(QColor("#eeeff2"));
+    painter.setPen(palette().color(QPalette::WindowText));
     painter.drawText(hint, Qt::AlignCenter, text);
 }
 
@@ -661,8 +660,8 @@ void SelectionOverlay::setAnnotationTool(AnnotationTool tool)
     for (auto *button : m_annotationButtons->buttons()) {
         const auto kind = static_cast<AnnotationTool>(m_annotationButtons->id(button));
         button->setChecked(kind == tool);
-        button->setIcon(toolIcon(annotationGlyph(kind), kind == tool ? activeToolColor : toolColor,
-                                 SelectionToolbar::iconSize));
+        const auto role = kind == tool ? QPalette::Link : QPalette::WindowText;
+        button->setIcon(toolIcon(annotationGlyph(kind), palette().color(role), SelectionToolbar::iconSize));
     }
     updateAnnotationOptions();
     updateSelectionCursor();

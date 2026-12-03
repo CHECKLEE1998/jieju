@@ -58,7 +58,7 @@ protected:
         const qreal phase = m_wave.currentValue().toReal();
         for (int dot = 0; dot < 3; ++dot) {
             const qreal lift = qMax(qreal(0), qSin(2 * M_PI * (phase - 0.15 * dot)));
-            QColor color("#8bb9ff");
+            QColor color = palette().color(QPalette::Link);
             color.setAlpha(150 + qRound(105 * lift));
             painter.setBrush(color);
             painter.drawEllipse(QPointF(width() / 2.0 + 13 * (dot - 1), height() / 2.0 + 3 - 6 * lift), 3, 3);
@@ -77,18 +77,18 @@ TextRecognitionPanel::TextRecognitionPanel(QWidget *parent)
       m_status(new QLabel(m_notice)),
       m_result(new QPlainTextEdit(this)),
       m_copy(new QPushButton(tr("复制文字"), this)),
-      m_close(new QPushButton(toolIcon(ToolGlyph::Cancel, QColor("#e0e1e6")), QString(), this))
+      m_close(new QPushButton(this))
 {
     setObjectName(QStringLiteral("recognitionPanel"));
+    setThemedToolIcon(*m_close, ToolGlyph::Cancel);
     setCursor(Qt::ArrowCursor);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#recognitionPanel { background: #202125; border: 1px solid #494b53; border-radius: 12px; }
-        QLabel { color: #eeeff2; }
-        QPlainTextEdit { background: #18191c; border: 1px solid #494b53; border-radius: 6px; padding: 6px; }
-        QPlainTextEdit:focus { border-color: #8bb9ff; }
-        QPushButton { color: #eeeff2; background: transparent; border: none; border-radius: 6px; padding: 6px; }
-        QPushButton:hover, QPushButton:focus { background: rgba(139, 185, 255, 42); }
-        QPushButton:disabled { color: #81838e; }
+        QFrame#recognitionPanel { background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 12px; }
+        QLabel { color: palette(window-text); }
+        QPlainTextEdit { background: palette(base); border: 1px solid palette(mid); border-radius: 6px; padding: 6px; }
+        QPlainTextEdit:focus { border-color: palette(link); }
+        QPushButton { color: palette(window-text); background: transparent; border: none; border-radius: 6px; padding: 6px; }
+        QPushButton:hover, QPushButton:focus { background: palette(midlight); }
     )"));
     auto *layout = new QVBoxLayout(this);
     auto *header = new QHBoxLayout;

@@ -24,10 +24,10 @@
 namespace {
 constexpr auto historyScrollStyle = R"(
     QScrollBar:vertical { background: transparent; border: none; width: 11px; margin: 4px 0; }
-    QScrollBar::handle:vertical { background: #656873; border-radius: 4px;
+    QScrollBar::handle:vertical { background: palette(mid); border-radius: 4px;
         min-height: 26px; margin: 0 1px; }
-    QScrollBar::handle:vertical:hover { background: #9297a5; }
-    QScrollBar::handle:vertical:pressed { background: #a7adbc; }
+    QScrollBar::handle:vertical:hover { background: palette(link); }
+    QScrollBar::handle:vertical:pressed { background: palette(link); }
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
         height: 0; background: transparent; border: none; }
     QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical { width: 0; height: 0; }
@@ -155,7 +155,7 @@ private:
         auto *button = new QToolButton(m_actions);
         button->setObjectName(name);
         button->setProperty("historyAction", true);
-        button->setIcon(toolIcon(glyph, QColor("#d0d2d9"), 17));
+        setThemedToolIcon(*button, glyph, 17);
         button->setAccessibleName(label);
         button->setToolTip(label);
         button->setCursor(Qt::PointingHandCursor);

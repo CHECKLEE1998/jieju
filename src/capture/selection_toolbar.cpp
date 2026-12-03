@@ -26,10 +26,10 @@ SelectionToolbar::SelectionToolbar(QWidget *parent)
     setObjectName(QStringLiteral("selectionTools"));
     setCursor(Qt::ArrowCursor);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#selectionTools { background: rgba(31, 32, 36, 239); border: none; border-radius: 13px; }
+        QFrame#selectionTools { background: palette(alternate-base); border: none; border-radius: 13px; }
         QPushButton { background: transparent; border: none; border-radius: 10px; }
-        QPushButton:pressed { background: rgba(190, 216, 255, 35); }
-        QPushButton:focus { border: 1px solid #86b7ff; }
+        QPushButton:pressed { background: palette(midlight); }
+        QPushButton:focus { border: 1px solid palette(link); }
     )"));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(padding, padding, padding, padding);
@@ -160,7 +160,9 @@ void SelectionToolbar::paintEvent(QPaintEvent *event)
                       -wave * 3, direction.y() >= 0 ? stretch * 0.7 : stretch * 0.3);
     }
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setBrush(QColor(190, 216, 255, 48));
+    QColor highlight = palette().color(QPalette::Link);
+    highlight.setAlpha(48);
+    painter.setBrush(highlight);
     painter.setPen(Qt::NoPen);
     painter.drawRoundedRect(bounds, 10 + 6 * wave, 10 + 6 * wave);
 }
@@ -173,7 +175,7 @@ void SelectionToolbar::paintSeparator(QPainter &painter) const
     const QRect before = m_buttons.at(m_separatorIndex - 1)->geometry();
     const QRect after = m_buttons.at(m_separatorIndex)->geometry();
     constexpr int inset = 9;
-    const QColor color(231, 233, 240, 56);
+    const QColor color = palette().color(QPalette::Mid);
     if (before.top() == after.top()) {
         painter.fillRect(after.left() - separatorGap - separatorWidth, before.top() + inset,
                          separatorWidth, before.height() - 2 * inset, color);

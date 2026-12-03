@@ -15,6 +15,7 @@ public:
     const QImage &image() const;
 
 protected:
+    void changeEvent(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -27,6 +28,7 @@ private:
     QRectF imageViewport() const;
     QRectF displayedImage() const;
     void refreshPosition();
+    void refreshGrid();
 
     QImage m_image;
     QPixmap m_grid;

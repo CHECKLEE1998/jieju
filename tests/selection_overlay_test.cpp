@@ -12,6 +12,7 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSpinBox>
 #include <QStyleOptionSpinBox>
 #include <QtTest>
@@ -232,14 +233,24 @@ void SelectionOverlayTest::separatesAnnotationAndCaptureTools_data()
 {
     QTest::addColumn<int>("width");
     QTest::addColumn<bool>("wraps");
-    QTest::newRow("single row") << 760 << false;
-    QTest::newRow("wrapped") << 530 << true;
+    QTest::addColumn<bool>("light");
+    QTest::newRow("dark single row") << 760 << false << false;
+    QTest::newRow("dark wrapped") << 530 << true << false;
+    QTest::newRow("light single row") << 760 << false << true;
+    QTest::newRow("light wrapped") << 530 << true << true;
 }
 
 void SelectionOverlayTest::separatesAnnotationAndCaptureTools()
 {
     QFETCH(int, width);
     QFETCH(bool, wraps);
+    QFETCH(bool, light);
+    const QPalette previous = QApplication::palette();
+    const auto restorePalette = qScopeGuard([previous] { QApplication::setPalette(previous); });
+    QPalette colors = previous;
+    colors.setColor(QPalette::AlternateBase, QColor(light ? "#e9eef6" : "#202125"));
+    colors.setColor(QPalette::Mid, QColor(light ? "#aebdce" : "#50525c"));
+    QApplication::setPalette(colors);
     SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
     overlay.resize(width, 420);
     overlay.show();
@@ -260,8 +271,9 @@ void SelectionOverlayTest::separatesAnnotationAndCaptureTools()
     const auto colorAt = [&pixels](QPoint point) {
         return pixels.pixelColor((QPointF(point) * pixels.devicePixelRatio()).toPoint());
     };
-    QVERIFY(colorAt(line).lightness() > colorAt(line - gap).lightness());
-    QVERIFY(colorAt(line).lightness() > colorAt(line + gap).lightness());
+    QCOMPARE(colorAt(line), colors.color(QPalette::Mid));
+    QVERIFY(qAbs(colorAt(line).lightness() - colorAt(line - gap).lightness()) >= 16);
+    QVERIFY(qAbs(colorAt(line).lightness() - colorAt(line + gap).lightness()) >= 16);
 }
 
 void SelectionOverlayTest::keepsColorBubbleClearOfToolbar()

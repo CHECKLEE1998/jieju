@@ -1,10 +1,17 @@
 #include "tool_icons.h"
 
+#include <QAbstractButton>
+#include <QApplication>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPalette>
 #include <QTransform>
+#include <QVariant>
 
 namespace {
+constexpr auto glyphProperty = "jiejuToolGlyph";
+constexpr auto sizeProperty = "jiejuToolIconSize";
+
 void drawGlyph(QPainter &painter, ToolGlyph glyph)
 {
     QPainterPath path;
@@ -193,6 +200,27 @@ QIcon toolIcon(ToolGlyph glyph, const QColor &color, int size)
         icon.addPixmap(pixmap);
     }
     return icon;
+}
+
+void setThemedToolIcon(QAbstractButton &button, ToolGlyph glyph, int size)
+{
+    button.setProperty(glyphProperty, static_cast<int>(glyph));
+    button.setProperty(sizeProperty, size);
+    button.setIcon(toolIcon(glyph, QApplication::palette().color(QPalette::WindowText), size));
+}
+
+void refreshThemedToolIcons()
+{
+    for (auto *widget : QApplication::allWidgets()) {
+        auto *button = qobject_cast<QAbstractButton *>(widget);
+        if (!button) {
+            continue;
+        }
+        const auto glyph = button->property(glyphProperty);
+        if (glyph.isValid()) {
+            setThemedToolIcon(*button, static_cast<ToolGlyph>(glyph.toInt()), button->property(sizeProperty).toInt());
+        }
+    }
 }
 
 QIcon applicationIcon()

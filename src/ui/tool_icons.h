@@ -3,6 +3,7 @@
 #include <QIcon>
 
 class QColor;
+class QAbstractButton;
 
 enum class ToolGlyph {
     Settings, Confirm, Cancel, Pin, Copy, Save, Remove,
@@ -10,4 +11,6 @@ enum class ToolGlyph {
 };
 
 QIcon toolIcon(ToolGlyph glyph, const QColor &color, int size = 18);
+void setThemedToolIcon(QAbstractButton &button, ToolGlyph glyph, int size = 18);
+void refreshThemedToolIcons();
 QIcon applicationIcon();
