@@ -9,6 +9,7 @@
 #include <QWidget>
 
 class ImagePreview;
+class HistoryPanel;
 class QFrame;
 class QKeySequence;
 class QLabel;
@@ -41,6 +42,7 @@ private:
     void stitchHistory(const QModelIndexList &entries);
     void loadHistoryEntry(const QModelIndex &index);
     void setPreview(const QImage &image);
+    void updateOutputActions();
     void pinCapture(const QImage &image, const QRect &geometry);
     void pinHistoryImage(const QImage &image);
     void openSettings();
@@ -50,6 +52,7 @@ private:
     void setStatus(const QString &message, const QString &details = {});
     void copyImage();
     void saveImage();
+    void saveSelectedImages(const QModelIndexList &entries);
 
     DesktopCapture m_capture;
     CaptureHistory m_history;
@@ -57,16 +60,17 @@ private:
     AppUpdater m_updater;
     PinnedImages m_pins;
     QPersistentModelIndex m_previewEntry;
+    HistoryPanel *m_historyPanel;
     QListView *m_historyView;
     ImagePreview *m_preview;
     QFrame *m_previewPanel;
     QWidget *m_outputActions;
     QPushButton *m_stitchButton;
+    QPushButton *m_copyButton;
     QLabel *m_dimensions;
     QLabel *m_status;
     QLabel *m_shortcutLabel;
     QShortcut *m_captureShortcut;
-    QString m_saveDirectory;
     bool m_acrylic;
     bool m_capturing = false;
     bool m_quitting = false;

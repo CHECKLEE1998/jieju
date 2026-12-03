@@ -1,5 +1,8 @@
 #include "main_window.h"
 #include "history/history_panel.h"
+#include "output/image_clipboard.h"
+#include "output/png_dialog.h"
+#include "output/png_files.h"
 #include "ui/app_theme.h"
 #include "ui/image_preview.h"
 #include "settings/shortcut_dialog.h"
@@ -8,13 +11,10 @@
 #include "ui/window_chrome.h"
 
 #include <QApplication>
-#include <QClipboard>
 #include <QCloseEvent>
 #include <QEvent>
 #include <QCursor>
-#include <QDateTime>
 #include <QDir>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -23,7 +23,6 @@
 #include <QMenu>
 #include <QPainter>
 #include <QPushButton>
-#include <QSaveFile>
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
@@ -68,7 +67,8 @@ void refreshLogo(QLabel &logo)
 }
 
 MainWindow::MainWindow()
-    : m_history(historyDirectory())
+    : QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint | Qt::CustomizeWindowHint),
+      m_history(historyDirectory())
 {
     connect(&m_updater, &AppUpdater::installStarted, this, [this] {
         m_quitting = true;
@@ -115,9 +115,9 @@ MainWindow::MainWindow()
 
     auto *body = new QHBoxLayout;
     body->setSpacing(12);
-    auto *historyPanel = new HistoryPanel(m_history, this);
-    m_historyView = historyPanel->view();
-    body->addWidget(historyPanel, 2);
+    m_historyPanel = new HistoryPanel(m_history, this);
+    m_historyView = m_historyPanel->view();
+    body->addWidget(m_historyPanel, 2);
 
     m_previewPanel = new QFrame(this);
     m_previewPanel->setObjectName(QStringLiteral("previewPanel"));
@@ -163,23 +163,25 @@ MainWindow::MainWindow()
     auto *actions = new QHBoxLayout(m_outputActions);
     actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(8);
-    auto *copyButton = makeButton(tr("复制"), ToolGlyph::Copy, m_outputActions);
-    copyButton->setToolTip(tr("复制到剪贴板（Ctrl+C）"));
-    actions->addWidget(copyButton);
-    auto *saveButton = makeButton(tr("保存 PNG"), ToolGlyph::Save, m_outputActions);
-    saveButton->setToolTip(tr("保存为 PNG（Ctrl+S）"));
+    m_copyButton = makeButton(tr("复制"), ToolGlyph::Copy, m_outputActions);
+    m_copyButton->setToolTip(tr("复制到剪贴板（Ctrl+C）"));
+    actions->addWidget(m_copyButton);
+    auto *saveButton = makeButton(tr("下载 PNG"), ToolGlyph::Save, m_outputActions);
+    saveButton->setObjectName(QStringLiteral("downloadHistory"));
+    saveButton->setToolTip(tr("下载所选截图为 PNG（Ctrl+S）"));
     actions->addWidget(saveButton);
     footer->addWidget(m_outputActions);
     m_outputActions->hide();
     layout->addLayout(footer);
 
     connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openSettings);
-    connect(copyButton, &QPushButton::clicked, this, &MainWindow::copyImage);
+    connect(m_copyButton, &QPushButton::clicked, this, &MainWindow::copyImage);
     connect(saveButton, &QPushButton::clicked, this, &MainWindow::saveImage);
-    connect(m_stitchButton, &QPushButton::clicked, this, [this, historyPanel] {
-        stitchHistory(historyPanel->selectedEntries());
+    connect(m_stitchButton, &QPushButton::clicked, this, [this] {
+        stitchHistory(m_historyPanel->selectedEntries());
     });
-    connect(historyPanel, &HistoryPanel::stitchAvailabilityChanged, m_stitchButton, &QWidget::setVisible);
+    connect(m_historyPanel, &HistoryPanel::stitchAvailabilityChanged, m_stitchButton, &QWidget::setVisible);
+    connect(m_historyPanel, &HistoryPanel::stitchAvailabilityChanged, this, &MainWindow::updateOutputActions);
 
     m_captureShortcut = new QShortcut(this);
     m_captureShortcut->setAutoRepeat(false);
@@ -193,9 +195,9 @@ MainWindow::MainWindow()
     connect(&m_capture, &DesktopCapture::pinned, this, &MainWindow::pinCapture);
     connect(&m_capture, &DesktopCapture::cancelled, this, &MainWindow::cancelCapture);
     connect(&m_capture, &DesktopCapture::failed, this, &MainWindow::restoreWindow);
-    connect(historyPanel, &HistoryPanel::currentEntryChanged, this, &MainWindow::loadHistoryEntry);
-    connect(historyPanel, &HistoryPanel::pinRequested, this, &MainWindow::pinHistoryImage);
-    connect(historyPanel, &HistoryPanel::actionFailed, this, [this](const QString &message) { setStatus(message); });
+    connect(m_historyPanel, &HistoryPanel::currentEntryChanged, this, &MainWindow::loadHistoryEntry);
+    connect(m_historyPanel, &HistoryPanel::pinRequested, this, &MainWindow::pinHistoryImage);
+    connect(m_historyPanel, &HistoryPanel::actionFailed, this, [this](const QString &message) { setStatus(message); });
 
     setupTray();
     resize(590, 340);
@@ -401,7 +403,7 @@ void MainWindow::setPreview(const QImage &image)
     m_preview->setImage(image);
     m_dimensions->setText(tr("%1 × %2 px").arg(image.width()).arg(image.height()));
     m_previewPanel->setVisible(!image.isNull());
-    m_outputActions->setVisible(!image.isNull());
+    updateOutputActions();
     if (expand) {
         const QSize preferred(qMax(width(), 800), qMax(height(), 420));
         const QRect available = screen()->availableGeometry();
@@ -409,6 +411,13 @@ void MainWindow::setPreview(const QImage &image)
         move(qBound(available.left(), x(), qMax(available.left(), available.right() - width() + 1)),
              qBound(available.top(), y(), qMax(available.top(), available.bottom() - height() + 1)));
     }
+}
+
+void MainWindow::updateOutputActions()
+{
+    const bool hasPreview = !m_preview->image().isNull();
+    m_copyButton->setVisible(hasPreview);
+    m_outputActions->setVisible(hasPreview || m_historyPanel->selectedEntries().size() >= 2);
 }
 
 void MainWindow::pinCapture(const QImage &image, const QRect &geometry)
@@ -523,46 +532,47 @@ void MainWindow::copyImage()
         return;
     }
 
-    QApplication::clipboard()->setImage(m_preview->image());
-    setStatus(tr("已复制到剪贴板"));
+    const bool fileReady = copyImageToClipboard(m_preview->image(), m_history.file(m_previewEntry));
+    setStatus(fileReady ? tr("已复制，可粘贴到文件夹或应用")
+                        : tr("已复制图片，无法准备可粘贴的 PNG 文件"));
 }
 
 void MainWindow::saveImage()
 {
-    const QImage &image = m_preview->image();
-    if (image.isNull()) {
+    const auto entries = m_historyPanel->selectedEntries();
+    if (entries.size() >= 2) {
+        saveSelectedImages(entries);
         return;
     }
 
-    QString directory = m_saveDirectory;
-    if (directory.isEmpty()) {
-        directory = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-        if (directory.isEmpty() || !QDir(directory).exists()) {
-            directory = QDir::homePath();
+    const QImage image = m_preview->image();
+    const auto saved = savePngWithDialog(this, image, m_history.file(m_previewEntry));
+    if (!saved.path.isEmpty()) {
+        setStatus(tr("已下载 %1").arg(QFileInfo(saved.path).fileName()), saved.path);
+    } else if (!saved.error.isEmpty()) {
+        setStatus(tr("下载失败"), saved.error);
+    }
+}
+
+void MainWindow::saveSelectedImages(const QModelIndexList &entries)
+{
+    QFileInfoList sources;
+    for (const auto &index : entries) {
+        sources.append(m_history.file(index));
+    }
+    const QString folder = choosePngOutputFolder(this);
+    if (folder.isEmpty()) {
+        return;
+    }
+
+    const QDir directory(folder);
+    qsizetype saved = 0;
+    for (const auto &source : sources) {
+        if (!PngFiles::copyNew(directory, source).isEmpty()) {
+            ++saved;
         }
     }
-
-    QFileDialog dialog(this, tr("保存截图"), directory, tr("PNG 图像 (*.png)"));
-    dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setDefaultSuffix(QStringLiteral("png"));
-    dialog.selectFile(tr("截图_%1.png").arg(QDateTime::currentDateTime().toString(
-        QStringLiteral("yyyyMMdd_HHmmss_zzz"))));
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-
-    const QFileInfo destination(dialog.selectedFiles().constFirst());
-    if (destination.suffix().compare(QStringLiteral("png"), Qt::CaseInsensitive) != 0) {
-        setStatus(tr("请使用 .png 扩展名保存"));
-        return;
-    }
-
-    QSaveFile file(destination.absoluteFilePath());
-    if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) {
-        setStatus(tr("保存失败，请换个位置重试"), file.errorString());
-        return;
-    }
-
-    m_saveDirectory = destination.absolutePath();
-    setStatus(tr("已保存 %1").arg(destination.fileName()), destination.absoluteFilePath());
+    const auto failed = sources.size() - saved;
+    setStatus(failed == 0 ? tr("已下载 %1 张截图").arg(saved)
+                          : tr("已下载 %1 张截图，%2 张失败").arg(saved).arg(failed), folder);
 }
