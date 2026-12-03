@@ -14,5 +14,5 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
 };
 
-void applyCustomWindowFrame(QWidget &window);
-bool handleCustomWindowFrame(const void *message, qintptr *result);
+void applyCustomWindowFrame(QWidget &window, bool resizable = true);
+bool handleCustomWindowFrame(const void *message, qintptr *result, bool resizable = true);

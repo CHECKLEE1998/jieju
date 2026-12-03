@@ -8,7 +8,16 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <dwmapi.h>
 #include <windowsx.h>
+
+namespace {
+DWORD customFrameStyle(DWORD style, bool resizable)
+{
+    constexpr DWORD frameBits = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME;
+    return (style & ~frameBits) | (resizable ? WS_THICKFRAME : 0);
+}
+}
 #endif
 
 QPushButton *WindowHeader::makeCloseButton()
@@ -35,27 +44,47 @@ void WindowHeader::mousePressEvent(QMouseEvent *event)
     QWidget::mousePressEvent(event);
 }
 
-void applyCustomWindowFrame(QWidget &window)
+void applyCustomWindowFrame(QWidget &window, bool resizable)
 {
+    constexpr Qt::WindowFlags titleButtons = Qt::WindowTitleHint | Qt::WindowSystemMenuHint
+        | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint | Qt::WindowContextHelpButtonHint;
+    const auto flags = window.windowFlags();
+    const auto customFlags = (flags & ~titleButtons) | Qt::FramelessWindowHint | Qt::CustomizeWindowHint;
+    if (flags != customFlags) {
+        window.setWindowFlags(customFlags);
+    }
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == QStringLiteral("windows")) {
         const auto native = reinterpret_cast<HWND>(window.winId());
-        constexpr LONG_PTR nativeControls = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
-        const LONG_PTR style = GetWindowLongPtr(native, GWL_STYLE);
-        // DWM 仍会依据窗口样式显示系统标题栏按钮，移除相应样式并保留缩放边缘。
-        SetWindowLongPtr(native, GWL_STYLE, style & ~nativeControls);
+        const DWORD style = DWORD(GetWindowLongPtr(native, GWL_STYLE));
+        const DWORD desired = customFrameStyle(style, resizable);
+        if (style != desired) {
+            SetWindowLongPtr(native, GWL_STYLE, LONG_PTR(desired));
+        }
+        // 保留系统阴影和圆角，同时去掉 Windows 11 绘制的主题色窗口外线。
+        constexpr DWORD cornerPreferenceAttribute = 33;
+        constexpr DWORD borderColorAttribute = 34;
+        constexpr DWORD roundCorners = 2;
+        constexpr COLORREF noBorder = 0xfffffffe;
+        DwmSetWindowAttribute(native, cornerPreferenceAttribute, &roundCorners, sizeof(roundCorners));
+        DwmSetWindowAttribute(native, borderColorAttribute, &noBorder, sizeof(noBorder));
         SetWindowPos(native, nullptr, 0, 0, 0, 0,
                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        return;
     }
+#else
+    Q_UNUSED(resizable);
 #endif
-    window.setWindowFlag(Qt::FramelessWindowHint);
 }
 
-bool handleCustomWindowFrame(const void *message, qintptr *result)
+bool handleCustomWindowFrame(const void *message, qintptr *result, bool resizable)
 {
 #ifdef Q_OS_WIN
     const auto &native = *static_cast<const MSG *>(message);
+    if (native.message == WM_STYLECHANGING && int(native.wParam) == GWL_STYLE) {
+        auto *style = reinterpret_cast<STYLESTRUCT *>(native.lParam);
+        style->styleNew = customFrameStyle(style->styleNew, resizable);
+        return false;
+    }
     if (native.message == WM_NCCALCSIZE) {
         if (IsZoomed(native.hwnd)) {
             auto &client = native.wParam
@@ -71,7 +100,7 @@ bool handleCustomWindowFrame(const void *message, qintptr *result)
     }
     if (native.message == WM_NCHITTEST) {
         RECT window{};
-        if (!IsZoomed(native.hwnd) && GetWindowRect(native.hwnd, &window)) {
+        if (resizable && !IsZoomed(native.hwnd) && GetWindowRect(native.hwnd, &window)) {
             const LONG margin = MulDiv(14, GetDpiForWindow(native.hwnd), 96);
             const LONG x = GET_X_LPARAM(native.lParam);
             const LONG y = GET_Y_LPARAM(native.lParam);
@@ -89,6 +118,7 @@ bool handleCustomWindowFrame(const void *message, qintptr *result)
 #else
     Q_UNUSED(message);
     Q_UNUSED(result);
+    Q_UNUSED(resizable);
 #endif
     return false;
 }
