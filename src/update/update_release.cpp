@@ -22,8 +22,9 @@ UpdateRelease readUpdateRelease(const QByteArray &json, const QVersionNumber &in
     if (tag != QStringLiteral("v") + version.toString() || installedVersion.isNull()) {
         return {};
     }
+    const QString notes = release.value(QStringLiteral("body")).toString().trimmed().left(16 * 1024);
     if (version <= installedVersion) {
-        return {UpdateRelease::Result::Current, version, {}, {}, 0};
+        return {UpdateRelease::Result::Current, version, {}, {}, 0, notes};
     }
 
     const auto filename = QStringLiteral("Jieju-Windows-x64-Setup.exe");
@@ -40,7 +41,7 @@ UpdateRelease readUpdateRelease(const QByteArray &json, const QVersionNumber &in
             && asset.value(QStringLiteral("browser_download_url")).toString() == address
             && size > 0 && size < 2LL * 1024 * 1024 * 1024 && hashPattern.match(digest).hasMatch()) {
             return {UpdateRelease::Result::Available, version, QUrl(address),
-                    QByteArray::fromHex(digest.sliced(7).toLatin1()), size};
+                    QByteArray::fromHex(digest.sliced(7).toLatin1()), size, notes};
         }
     }
     return {};

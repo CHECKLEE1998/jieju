@@ -13,6 +13,7 @@ struct UpdateRelease
     QUrl url;
     QByteArray sha256;
     qint64 size = 0;
+    QString notes;
 };
 
 UpdateRelease readUpdateRelease(const QByteArray &json, const QVersionNumber &installedVersion);
