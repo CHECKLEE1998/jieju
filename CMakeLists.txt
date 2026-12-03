@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Jieju VERSION 1.0.0 LANGUAGES CXX)
+project(Jieju VERSION 1.1.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
@@ -21,14 +21,29 @@ target_link_libraries(png_output PUBLIC Qt6::Gui)
 set(selection_sources
     src/capture/selection_overlay.cpp
     src/capture/selection_edit.cpp
+    src/capture/selection_quick_save.cpp
+    src/capture/selection_redaction.cpp
     src/capture/selection_size_editor.cpp
     src/capture/selection_toolbar.cpp
     src/capture/color_bubble.cpp
     src/capture/annotation_layer.cpp
     src/capture/annotation_options.cpp
+    src/capture/offline_ocr.cpp
+    src/capture/screenshot_redaction.cpp
     src/capture/text_recognition_panel.cpp
     src/output/png_dialog.cpp
+    src/output/screenshot_directory.cpp
     src/ui/tool_icons.cpp
+)
+
+set(settings_sources
+    src/settings/global_capture_shortcut.cpp
+    src/settings/launch_on_startup.cpp
+    src/settings/shortcut_dialog.cpp
+)
+set(update_sources
+    src/update/app_updater.cpp
+    src/update/update_release.cpp
 )
 
 qt_add_executable(Jieju WIN32
@@ -43,13 +58,12 @@ qt_add_executable(Jieju WIN32
     src/history/history_panel.cpp
     src/pins/pinned_image.cpp
     src/pins/pinned_images.cpp
-    src/settings/global_capture_shortcut.cpp
-    src/settings/shortcut_dialog.cpp
-    src/update/app_updater.cpp
-    src/update/update_release.cpp
+    ${settings_sources}
+    ${update_sources}
     src/stitching/stitch_dialog.cpp
     src/ui/app_theme.cpp
     src/ui/image_preview.cpp
+    src/ui/release_notes_dialog.cpp
     src/ui/window_chrome.cpp
 )
 target_link_libraries(Jieju PRIVATE capture_region png_output Qt6::Widgets Qt6::Network)
@@ -63,7 +77,7 @@ if(WIN32)
     enable_language(RC)
     configure_file(assets/branding/jieju.rc.in "${CMAKE_CURRENT_BINARY_DIR}/jieju.rc" @ONLY)
     target_sources(Jieju PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/jieju.rc")
-    target_link_libraries(Jieju PRIVATE dwmapi user32)
+    target_link_libraries(Jieju PRIVATE dwmapi user32 advapi32)
 endif()
 
 set(JIEJU_OCR_RUNTIME_DIR "" CACHE PATH "Tesseract 运行目录，包含可执行文件、依赖和 tessdata")
@@ -95,11 +109,28 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME app_theme_test COMMAND app_theme_test -platform offscreen -o -,txt)
 
-    qt_add_executable(update_release_test tests/update_release_test.cpp src/update/update_release.cpp)
+    qt_add_executable(update_release_test tests/update_release_test.cpp ${update_sources})
     target_include_directories(update_release_test PRIVATE src)
     target_compile_features(update_release_test PRIVATE cxx_std_17)
-    target_link_libraries(update_release_test PRIVATE Qt6::Core Qt6::Test)
+    target_link_libraries(update_release_test PRIVATE Qt6::Core Qt6::Network Qt6::Test)
     add_test(NAME update_release_test COMMAND update_release_test -o -,txt)
+
+    qt_add_executable(shortcut_dialog_test
+        tests/shortcut_dialog_test.cpp
+        ${settings_sources}
+        ${update_sources}
+        src/output/screenshot_directory.cpp
+        src/ui/app_theme.cpp
+        src/ui/tool_icons.cpp
+        src/ui/window_chrome.cpp
+    )
+    target_include_directories(shortcut_dialog_test PRIVATE src)
+    target_compile_features(shortcut_dialog_test PRIVATE cxx_std_17)
+    target_link_libraries(shortcut_dialog_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Test)
+    if(WIN32)
+        target_link_libraries(shortcut_dialog_test PRIVATE dwmapi user32 advapi32)
+    endif()
+    add_test(NAME shortcut_dialog_test COMMAND shortcut_dialog_test -platform offscreen -o -,txt)
 
     qt_add_executable(capture_region_test tests/capture_region_test.cpp)
     target_link_libraries(capture_region_test PRIVATE capture_region Qt6::Test)
@@ -111,6 +142,15 @@ if(BUILD_TESTING)
     )
     target_link_libraries(selection_overlay_test PRIVATE capture_region png_output Qt6::Widgets Qt6::Test)
     add_test(NAME selection_overlay_test COMMAND selection_overlay_test -platform offscreen -o -,txt)
+
+    qt_add_executable(screenshot_redaction_test
+        tests/screenshot_redaction_test.cpp
+        src/capture/screenshot_redaction.cpp
+    )
+    target_include_directories(screenshot_redaction_test PRIVATE src)
+    target_compile_features(screenshot_redaction_test PRIVATE cxx_std_17)
+    target_link_libraries(screenshot_redaction_test PRIVATE Qt6::Gui Qt6::Test)
+    add_test(NAME screenshot_redaction_test COMMAND screenshot_redaction_test -o -,txt)
 
     qt_add_executable(capture_history_test tests/capture_history_test.cpp src/history/capture_history.cpp)
     target_include_directories(capture_history_test PRIVATE src)
