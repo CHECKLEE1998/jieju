@@ -23,10 +23,12 @@ class MainWindow final : public QWidget
 
 public:
     MainWindow();
+    void start(bool startInTray);
     void showHome();
 
 protected:
     void changeEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
@@ -37,7 +39,7 @@ private:
     void setupTray();
     void startCapture();
     void restoreWindow(const QString &status = {});
-    void cancelCapture();
+    void returnFromCapture();
     void showCapture(const QImage &image);
     void stitchHistory(const QModelIndexList &entries);
     void loadHistoryEntry(const QModelIndex &index);
@@ -45,7 +47,8 @@ private:
     void updateOutputActions();
     void pinCapture(const QImage &image, const QRect &geometry);
     void pinHistoryImage(const QImage &image);
-    void openSettings();
+    void openSettings(bool showAbout = false);
+    void showUpdateNotes();
     void loadCaptureShortcut();
     QString saveCaptureShortcut(const QKeySequence &shortcut);
     void setCaptureShortcut(const QKeySequence &shortcut);
@@ -71,6 +74,8 @@ private:
     QLabel *m_status;
     QLabel *m_shortcutLabel;
     QShortcut *m_captureShortcut;
+    QString m_notesVersion;
+    QString m_notesBody;
     bool m_acrylic;
     bool m_capturing = false;
     bool m_quitting = false;

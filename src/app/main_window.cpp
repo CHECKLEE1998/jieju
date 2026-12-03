@@ -5,6 +5,7 @@
 #include "output/png_files.h"
 #include "ui/app_theme.h"
 #include "ui/image_preview.h"
+#include "ui/release_notes_dialog.h"
 #include "settings/shortcut_dialog.h"
 #include "stitching/stitch_dialog.h"
 #include "ui/tool_icons.h"
@@ -64,6 +65,16 @@ void refreshLogo(QLabel &logo)
     }
     logo.setPixmap(pixmap);
 }
+
+void centerOnWindow(QWidget &dialog, const QWidget &window)
+{
+    const QRect available = window.screen()->availableGeometry();
+    QRect placement(QPoint{}, dialog.size().boundedTo(available.size()));
+    placement.moveCenter(window.frameGeometry().center());
+    placement.moveLeft(qBound(available.left(), placement.left(), available.right() - placement.width() + 1));
+    placement.moveTop(qBound(available.top(), placement.top(), available.bottom() - placement.height() + 1));
+    dialog.setGeometry(placement);
+}
 }
 
 MainWindow::MainWindow()
@@ -73,6 +84,11 @@ MainWindow::MainWindow()
     connect(&m_updater, &AppUpdater::installStarted, this, [this] {
         m_quitting = true;
         QApplication::quit();
+    });
+    connect(&m_updater, &AppUpdater::releaseNotesReady, this, [this](const QString &version, const QString &notes) {
+        m_notesVersion = version;
+        m_notesBody = notes;
+        showUpdateNotes();
     });
     setWindowTitle(tr("截居"));
     setMinimumWidth(450);
@@ -99,7 +115,7 @@ MainWindow::MainWindow()
     auto *settingsButton = makeButton({}, ToolGlyph::Settings, header);
     settingsButton->setObjectName(QStringLiteral("settingsButton"));
     settingsButton->setAccessibleName(tr("设置"));
-    settingsButton->setToolTip(tr("设置截图快捷键"));
+    settingsButton->setToolTip(tr("设置"));
     settingsButton->setFixedSize(38, 40);
     tools->addWidget(settingsButton);
 
@@ -107,6 +123,20 @@ MainWindow::MainWindow()
     m_shortcutLabel->setObjectName(QStringLiteral("shortcutKey"));
     tools->addWidget(m_shortcutLabel);
     tools->addStretch();
+
+#ifdef Q_OS_WIN
+    auto *updateButton = makeButton({}, ToolGlyph::Save, header);
+    updateButton->setObjectName(QStringLiteral("updateDownload"));
+    updateButton->setAccessibleName(tr("查看软件更新"));
+    updateButton->setFixedSize(38, 38);
+    updateButton->hide();
+    tools->addWidget(updateButton, 0, Qt::AlignVCenter);
+    connect(updateButton, &QPushButton::clicked, this, [this] { openSettings(true); });
+    connect(&m_updater, &AppUpdater::changed, this, [this, updateButton] {
+        updateButton->setVisible(m_updater.hasAvailableUpdate());
+        updateButton->setToolTip(m_updater.status());
+    });
+#endif
 
     auto *close = header->makeCloseButton();
     close->setToolTip(tr("关闭窗口并收起到托盘"));
@@ -174,7 +204,7 @@ MainWindow::MainWindow()
     m_outputActions->hide();
     layout->addLayout(footer);
 
-    connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openSettings);
+    connect(settingsButton, &QPushButton::clicked, this, [this] { openSettings(); });
     connect(m_copyButton, &QPushButton::clicked, this, &MainWindow::copyImage);
     connect(saveButton, &QPushButton::clicked, this, &MainWindow::saveImage);
     connect(m_stitchButton, &QPushButton::clicked, this, [this] {
@@ -193,7 +223,11 @@ MainWindow::MainWindow()
 
     connect(&m_capture, &DesktopCapture::captured, this, &MainWindow::showCapture);
     connect(&m_capture, &DesktopCapture::pinned, this, &MainWindow::pinCapture);
-    connect(&m_capture, &DesktopCapture::cancelled, this, &MainWindow::cancelCapture);
+    connect(&m_capture, &DesktopCapture::cancelled, this, &MainWindow::returnFromCapture);
+    connect(&m_capture, &DesktopCapture::savedToDirectory, this, [this](const QString &path) {
+        setStatus(tr("已保存 %1").arg(QFileInfo(path).fileName()), path);
+        returnFromCapture();
+    });
     connect(&m_capture, &DesktopCapture::failed, this, &MainWindow::restoreWindow);
     connect(m_historyPanel, &HistoryPanel::currentEntryChanged, this, &MainWindow::loadHistoryEntry);
     connect(m_historyPanel, &HistoryPanel::pinRequested, this, &MainWindow::pinHistoryImage);
@@ -205,6 +239,16 @@ MainWindow::MainWindow()
         m_historyView->setCurrentIndex(m_history.index(0, 0));
     }
     loadCaptureShortcut();
+}
+
+void MainWindow::start(bool startInTray)
+{
+    if (!startInTray || !QSystemTrayIcon::isSystemTrayAvailable()) {
+        show();
+    }
+#ifdef Q_OS_WIN
+    m_updater.start();
+#endif
 }
 
 void MainWindow::setupTray()
@@ -256,6 +300,12 @@ void MainWindow::changeEvent(QEvent *event)
             refreshLogo(*logo);
         }
     }
+}
+
+void MainWindow::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    QTimer::singleShot(0, this, &MainWindow::showUpdateNotes);
 }
 
 void MainWindow::paintEvent(QPaintEvent *)
@@ -320,7 +370,7 @@ void MainWindow::restoreWindow(const QString &status)
     showHome();
 }
 
-void MainWindow::cancelCapture()
+void MainWindow::returnFromCapture()
 {
     m_capturing = false;
     if (m_captureOrigin == CaptureOrigin::Home) {
@@ -444,19 +494,37 @@ void MainWindow::pinHistoryImage(const QImage &image)
     m_pins.show(image, QRect(pointer, logicalSize));
 }
 
-void MainWindow::openSettings()
+void MainWindow::openSettings(bool showAbout)
 {
     ShortcutDialog dialog(m_captureShortcut->key(), m_updater,
                           [this](const QKeySequence &key) { return saveCaptureShortcut(key); }, this);
-    const QRect available = screen()->availableGeometry();
-    QRect placement(QPoint{}, dialog.size().boundedTo(available.size()));
-    placement.moveCenter(frameGeometry().center());
-    placement.moveLeft(qBound(available.left(), placement.left(), available.right() - placement.width() + 1));
-    placement.moveTop(qBound(available.top(), placement.top(), available.bottom() - placement.height() + 1));
-    dialog.setGeometry(placement);
+    if (showAbout) {
+        dialog.setPage(ShortcutDialog::Page::About);
+    }
+    centerOnWindow(dialog, *this);
     m_captureShortcut->setEnabled(false);
     dialog.exec();
     m_captureShortcut->setEnabled(m_globalShortcut.shortcut().isEmpty());
+}
+
+void MainWindow::showUpdateNotes()
+{
+    if (m_notesVersion.isEmpty() || !isVisible() || isMinimized() || m_capturing || m_quitting) {
+        return;
+    }
+    if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+        connect(modal, &QDialog::finished, this, &MainWindow::showUpdateNotes,
+                Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+        return;
+    }
+
+    const QString version = std::exchange(m_notesVersion, {});
+    const QString notes = std::exchange(m_notesBody, {});
+    auto *dialog = new ReleaseNotesDialog(version, notes, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    centerOnWindow(*dialog, *this);
+    dialog->open();
+    m_updater.markReleaseNotesShown(version);
 }
 
 void MainWindow::loadCaptureShortcut()
