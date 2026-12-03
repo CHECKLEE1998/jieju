@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QEvent>
 #include <QCursor>
 #include <QDateTime>
 #include <QDir>
@@ -20,6 +21,7 @@
 #include <QLabel>
 #include <QListView>
 #include <QMenu>
+#include <QPainter>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
@@ -42,13 +44,26 @@ QString historyDirectory()
     return localData.isEmpty() ? QString() : QDir(localData).filePath(QStringLiteral("history"));
 }
 
-QPushButton *makeButton(const QString &text, ToolGlyph glyph, const QColor &color, QWidget *parent)
+QPushButton *makeButton(const QString &text, ToolGlyph glyph, QWidget *parent)
 {
-    auto *button = new QPushButton(toolIcon(glyph, color), text, parent);
+    auto *button = new QPushButton(text, parent);
+    setThemedToolIcon(*button, glyph);
     button->setProperty("glassButton", true);
     button->setMinimumHeight(40);
     button->setCursor(Qt::PointingHandCursor);
     return button;
+}
+
+void refreshLogo(QLabel &logo)
+{
+    auto pixmap = QApplication::windowIcon().pixmap(36, 36);
+    if (appTheme() == AppTheme::Light) {
+        QPainter painter(&pixmap);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(QRectF(QPointF(), pixmap.deviceIndependentSize()),
+                         QApplication::palette().color(QPalette::WindowText));
+    }
+    logo.setPixmap(pixmap);
 }
 }
 
@@ -75,13 +90,13 @@ MainWindow::MainWindow()
     tools->setSpacing(8);
     auto *logo = new QLabel(header);
     logo->setObjectName(QStringLiteral("appLogo"));
-    logo->setPixmap(QApplication::windowIcon().pixmap(36, 36));
+    refreshLogo(*logo);
     tools->addWidget(logo, 0, Qt::AlignVCenter);
     auto *title = new QLabel(windowTitle(), header);
     title->setObjectName(QStringLiteral("appTitle"));
     tools->addWidget(title);
 
-    auto *settingsButton = makeButton({}, ToolGlyph::Settings, QColor("#e0e1e6"), header);
+    auto *settingsButton = makeButton({}, ToolGlyph::Settings, header);
     settingsButton->setObjectName(QStringLiteral("settingsButton"));
     settingsButton->setAccessibleName(tr("设置"));
     settingsButton->setToolTip(tr("设置截图快捷键"));
@@ -138,7 +153,7 @@ MainWindow::MainWindow()
     m_status->hide();
     footer->addStretch();
 
-    m_stitchButton = makeButton(tr("拼接"), ToolGlyph::Stitch, QColor("#e0e1e6"), this);
+    m_stitchButton = makeButton(tr("拼接"), ToolGlyph::Stitch, this);
     m_stitchButton->setObjectName(QStringLiteral("stitchHistory"));
     m_stitchButton->setToolTip(tr("拼接选中的截图"));
     m_stitchButton->hide();
@@ -148,10 +163,10 @@ MainWindow::MainWindow()
     auto *actions = new QHBoxLayout(m_outputActions);
     actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(8);
-    auto *copyButton = makeButton(tr("复制"), ToolGlyph::Copy, QColor("#e0e1e6"), m_outputActions);
+    auto *copyButton = makeButton(tr("复制"), ToolGlyph::Copy, m_outputActions);
     copyButton->setToolTip(tr("复制到剪贴板（Ctrl+C）"));
     actions->addWidget(copyButton);
-    auto *saveButton = makeButton(tr("保存 PNG"), ToolGlyph::Save, QColor("#e0e1e6"), m_outputActions);
+    auto *saveButton = makeButton(tr("保存 PNG"), ToolGlyph::Save, m_outputActions);
     saveButton->setToolTip(tr("保存为 PNG（Ctrl+S）"));
     actions->addWidget(saveButton);
     footer->addWidget(m_outputActions);
@@ -229,6 +244,16 @@ void MainWindow::showHome()
     }
     raise();
     activateWindow();
+}
+
+void MainWindow::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange) {
+        if (auto *logo = findChild<QLabel *>(QStringLiteral("appLogo"))) {
+            refreshLogo(*logo);
+        }
+    }
 }
 
 void MainWindow::paintEvent(QPaintEvent *)
