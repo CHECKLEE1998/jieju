@@ -20,6 +20,7 @@ int main(int argc, char *argv[])
     app.setApplicationDisplayName(QStringLiteral("截居"));
     app.setApplicationVersion(QStringLiteral(JIEJU_VERSION));
     app.setQuitOnLastWindowClosed(false);
+    const bool startInTray = app.arguments().contains(QStringLiteral("--background"));
 
 #ifdef Q_OS_WIN
     // 自动重置事件同时标识已有实例并传递唤起请求，主窗口初始化前收到的请求也会保留。
@@ -31,6 +32,9 @@ int main(int argc, char *argv[])
         return 1;
     }
     if (status == ERROR_ALREADY_EXISTS) {
+        if (startInTray) {
+            return 0;
+        }
         return SetEvent(activationEvent.get()) ? 0 : 1;
     }
 #endif
@@ -43,6 +47,6 @@ int main(int argc, char *argv[])
     QWinEventNotifier activation(activationEvent.get());
     QObject::connect(&activation, &QWinEventNotifier::activated, &window, &MainWindow::showHome);
 #endif
-    window.show();
+    window.start(startInTray);
     return app.exec();
 }

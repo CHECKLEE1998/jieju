@@ -7,6 +7,8 @@
 #include <QTimer>
 #include <QVariantAnimation>
 
+#include <initializer_list>
+
 class QGridLayout;
 class QPainter;
 class QPushButton;
@@ -19,6 +21,7 @@ public:
 
     explicit SelectionToolbar(QWidget *parent);
     void addButton(QPushButton *button);
+    void addAdjacentButtons(std::initializer_list<QPushButton *> buttons);
     void addSeparator();
     void setOptions(QWidget *options);
     void fitWidth(int available);
@@ -35,6 +38,7 @@ private:
 
     QGridLayout *m_grid;
     QList<QPushButton *> m_buttons;
+    QList<int> m_buttonGroups;
     QPointer<QPushButton> m_pending;
     QTimer m_delay;
     QVariantAnimation m_motion;

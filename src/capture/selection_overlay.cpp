@@ -13,6 +13,7 @@
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -86,6 +87,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     )"));
     m_toolHint->hide();
     m_toolbar->setOptions(m_options);
+    setupRedactionOptions();
     m_annotationButtons->setExclusive(false);
     const QColor toolColor = palette().color(QPalette::WindowText);
     const bool light = palette().color(QPalette::Window).lightness() > 128;
@@ -101,13 +103,17 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     addAnnotation(AnnotationTool::Rectangle, QStringLiteral("rectangleAnnotation"), tr("绘制矩形"));
     addAnnotation(AnnotationTool::Ellipse, QStringLiteral("ellipseAnnotation"), tr("绘制椭圆（按住 Shift 绘制正圆）"));
     addAnnotation(AnnotationTool::Line, QStringLiteral("lineAnnotation"), tr("绘制线条"));
+    m_mosaicButton = selectionButton(m_toolbar, QStringLiteral("mosaicSelection"), ToolGlyph::Mosaic,
+                                     toolColor, tr("马赛克"), tr("马赛克与自动打码"));
+    m_mosaicButton->setCheckable(true);
+    m_toolbar->addButton(m_mosaicButton);
     addAnnotation(AnnotationTool::Arrow, QStringLiteral("arrowAnnotation"), tr("绘制箭头"))
         ->setToolTip(tr("绘制箭头（先点尾部，再点尖端）"));
     m_toolbar->addSeparator();
     auto *extract = selectionButton(m_toolbar, QStringLiteral("extractSelectionText"), ToolGlyph::ExtractText,
                                     toolColor, tr("提取文字"), tr("提取文字"));
-    auto *scroll = selectionButton(m_toolbar, QStringLiteral("scrollSelection"), ToolGlyph::ScrollCapture,
-                                   toolColor, tr("长截图"), tr("长截图"));
+    m_scrollButton = selectionButton(m_toolbar, QStringLiteral("scrollSelection"), ToolGlyph::ScrollCapture,
+                                     toolColor, tr("长截图"), tr("长截图"));
     auto *cancel = selectionButton(m_toolbar, QStringLiteral("cancelSelection"), ToolGlyph::Cancel,
                                    QColor(light ? "#b31f36" : "#ff8b90"), tr("取消截图"), tr("取消截图（Esc）"));
     auto *confirm = selectionButton(m_toolbar, QStringLiteral("confirmSelection"), ToolGlyph::Confirm,
@@ -116,9 +122,15 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
                                 toolColor, tr("贴到桌面"), tr("贴到桌面（P）"));
     auto *download = selectionButton(m_toolbar, QStringLiteral("downloadSelection"), ToolGlyph::Save,
                                      toolColor, tr("下载 PNG"), tr("下载 PNG（Ctrl+S）"));
-    for (auto *button : {extract, scroll, pin, download, cancel, confirm}) {
-        m_toolbar->addButton(button);
-    }
+    auto *saveToDirectory = selectionButton(m_toolbar, QStringLiteral("saveSelectionToDirectory"),
+                                            ToolGlyph::FolderSave, toolColor,
+                                            tr("存储到指定目录"), tr("存储到指定目录"));
+    m_captureActions = {extract, pin, download, saveToDirectory, confirm};
+    m_toolbar->addButton(extract);
+    m_toolbar->addButton(m_scrollButton);
+    m_toolbar->addAdjacentButtons({pin, download, saveToDirectory});
+    m_toolbar->addButton(cancel);
+    m_toolbar->addButton(confirm);
     m_toolbar->adjustSize();
     m_toolbar->hide();
 
@@ -137,8 +149,16 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
         setAnnotationTool(clicked == m_annotationTool ? AnnotationTool::None : clicked);
         setFocus(Qt::OtherFocusReason);
     });
+    connect(m_mosaicButton, &QPushButton::clicked, this, [this](bool checked) {
+        if (checked) {
+            m_annotations.deselect();
+            setAnnotationTool(AnnotationTool::None);
+        }
+        setRedactionMode(checked);
+        setFocus(Qt::OtherFocusReason);
+    });
     connect(extract, &QPushButton::clicked, this, &SelectionOverlay::recognizeSelection);
-    connect(scroll, &QPushButton::clicked, this, &SelectionOverlay::startScrollCapture);
+    connect(m_scrollButton, &QPushButton::clicked, this, &SelectionOverlay::startScrollCapture);
     connect(m_options, &AnnotationOptions::styleChanged, this, [this] {
         if (m_annotations.selectedTool() != AnnotationTool::None) {
             m_annotations.setSelectedStyle(m_options->style());
@@ -160,6 +180,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     connect(cancel, &QPushButton::clicked, this, &SelectionOverlay::cancelSelection);
     connect(pin, &QPushButton::clicked, this, [this] { finishSelection(true); });
     connect(download, &QPushButton::clicked, this, &SelectionOverlay::downloadSelection);
+    connect(saveToDirectory, &QPushButton::clicked, this, &SelectionOverlay::saveSelectionToDirectory);
     connect(confirm, &QPushButton::clicked, this, [this] { finishSelection(false); });
     connect(screen, &QScreen::geometryChanged, this, &SelectionOverlay::cancelSelection);
 
@@ -167,6 +188,9 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     auto *deleteShortcut = new QShortcut(QKeySequence(Qt::Key_Delete), this, this, &SelectionOverlay::removeAnnotation);
     deleteShortcut->setContext(Qt::WidgetShortcut);
     deleteShortcut->setAutoRepeat(false);
+    auto *undoShortcut = new QShortcut(QKeySequence::Undo, this, this, &SelectionOverlay::undoRedaction);
+    undoShortcut->setContext(Qt::WidgetShortcut);
+    undoShortcut->setAutoRepeat(false);
     for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
         auto *confirmShortcut = new QShortcut(QKeySequence(key), this, [this] { finishSelection(false); });
         confirmShortcut->setContext(Qt::WidgetShortcut);
@@ -196,7 +220,9 @@ void SelectionOverlay::clearSelection()
     m_textEditor->hide();
     m_textEditor->clear();
     m_annotations.clear();
+    clearRedactions();
     setAnnotationTool(AnnotationTool::None);
+    updateRedactionControls();
     m_recognition->dismiss();
     m_toolbar->hide();
     updateSelectionCursor();
@@ -292,9 +318,19 @@ void SelectionOverlay::paintEvent(QPaintEvent *)
         painter.save();
         painter.setClipRect(selection);
         m_annotations.paint(painter);
+        if (!m_redactions.isEmpty() || m_redactionDrag) {
+            painter.save();
+            painter.scale(qreal(width()) / m_desktop.width(), qreal(height()) / m_desktop.height());
+            paintRedactions(painter, true);
+            painter.restore();
+        }
+        painter.save();
+        paintRedactionScan(painter, selection);
+        painter.restore();
         m_annotations.paintSelection(painter);
         painter.restore();
         drawSelectionFrame(painter, selection);
+        paintRedactionSelection(painter);
     } else if (!hovered.isEmpty()) {
         painter.setPen(QPen(palette().color(QPalette::Link), ResizeHandles::frameWidth));
         painter.drawRect(hovered.adjusted(1, 1, -1, -1));
@@ -347,12 +383,24 @@ void SelectionOverlay::leaveEvent(QEvent *event)
 void SelectionOverlay::updateSelectionCursor()
 {
     auto shape = selectionCursor(m_selection, m_pointer);
-    if (m_selection.contains(m_pointer)) {
-        const auto annotationCursor = m_annotations.editCursor(m_pointer, m_annotationTool);
-        if (annotationCursor != Qt::ArrowCursor) {
-            shape = annotationCursor;
-        } else if (shape == Qt::SizeAllCursor && m_annotationTool != AnnotationTool::None) {
-            shape = m_annotationTool == AnnotationTool::Text ? Qt::IBeamCursor : Qt::CrossCursor;
+    const auto redactionCorner = redactionCornerAt(m_pointer);
+    if (redactionCorner) {
+        const bool backslash = redactionCorner.testFlag(Qt::TopEdge) == redactionCorner.testFlag(Qt::LeftEdge);
+        shape = backslash ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor;
+    } else if (m_selection.contains(m_pointer)) {
+        const bool movingRedaction = (m_redactionMode || m_annotationTool == AnnotationTool::None)
+            && redactionAt(m_pointer) >= 0;
+        if (m_redactionMode) {
+            shape = movingRedaction ? Qt::SizeAllCursor : shape == Qt::SizeAllCursor ? Qt::CrossCursor : shape;
+        } else {
+            const auto annotationCursor = m_annotations.editCursor(m_pointer, m_annotationTool);
+            if (movingRedaction) {
+                shape = Qt::SizeAllCursor;
+            } else if (annotationCursor != Qt::ArrowCursor) {
+                shape = annotationCursor;
+            } else if (shape == Qt::SizeAllCursor && m_annotationTool != AnnotationTool::None) {
+                shape = m_annotationTool == AnnotationTool::Text ? Qt::IBeamCursor : Qt::CrossCursor;
+            }
         }
     }
     if (shape != cursor().shape()) {
@@ -424,12 +472,15 @@ void SelectionOverlay::mousePressEvent(QMouseEvent *event)
         commitText();
         setFocus(Qt::MouseFocusReason);
         m_pointer = event->position();
+        if (beginRedaction(m_pointer)) {
+            return;
+        }
         if (m_annotationTool == AnnotationTool::Arrow && m_annotations.drawing()) {
             finishAnnotation(event);
             return;
         }
         const bool hadSelection = m_annotations.selectedTool() != AnnotationTool::None;
-        if (m_selection.contains(m_pointer) && m_annotations.beginEdit(m_pointer, m_annotationTool)) {
+        if (!m_redactionMode && m_selection.contains(m_pointer) && m_annotations.beginEdit(m_pointer, m_annotationTool)) {
             updateAnnotationOptions();
             updateSelectionCursor();
             updateColorBubble();
@@ -468,7 +519,9 @@ void SelectionOverlay::mouseMoveEvent(QMouseEvent *event)
     const QRectF previousWindow = m_selection.isEmpty() && !m_dragging ? hoveredWindow() : QRectF();
     m_pointer = event->position();
     updateColorBubble();
-    if (m_annotations.editing()) {
+    if (m_redactionDrag) {
+        updateRedactionDraft(m_pointer);
+    } else if (m_annotations.editing()) {
         m_annotations.edit(m_pointer, m_selection, event->modifiers().testFlag(Qt::ShiftModifier));
         update();
     } else if (m_annotations.drawing()) {
@@ -493,6 +546,10 @@ void SelectionOverlay::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     m_pointer = event->position();
+    if (m_redactionDrag) {
+        finishRedactionDraft(m_pointer);
+        return;
+    }
     if (m_annotations.editing()) {
         m_annotations.edit(m_pointer, m_selection, event->modifiers().testFlag(Qt::ShiftModifier));
         m_annotations.finishEdit();
@@ -516,13 +573,15 @@ void SelectionOverlay::mouseReleaseEvent(QMouseEvent *event)
     m_dragging = false;
     m_clickTarget = {};
     if (!selection.isEmpty()) {
+        m_selection = selection;
         if (m_edit.createsSelection()) {
             m_annotations.clear();
+            clearRedactions();
             setAnnotationTool(AnnotationTool::None);
         }
-        m_selection = selection;
         emit selectionReady();
     }
+    selectionChangedForRedaction();
     if (!m_selection.isEmpty()) {
         updateToolbar();
     }
@@ -557,6 +616,7 @@ void SelectionOverlay::updateToolbar()
     }
     constexpr int gap = 8;
     m_toolbar->fitWidth(width() - 2 * gap);
+    fitRedactionOptions(width() - 2 * gap);
     m_toolbar->layout()->activate();
     m_toolbar->adjustSize();
     const int toolbarWidth = m_toolbar->width();
@@ -622,7 +682,7 @@ void SelectionOverlay::resizeSelection(const QSize &pixels)
                          QPointF((x + pixels.width() - inset) * scaleX,
                                  (y + pixels.height() - inset) * scaleY));
     m_annotations.cancelDrawing();
-    updateToolbar();
+    selectionChangedForRedaction();
     updateSelectionCursor();
     updateColorBubble();
     update();
@@ -631,20 +691,24 @@ void SelectionOverlay::resizeSelection(const QSize &pixels)
 QImage SelectionOverlay::renderSelection()
 {
     if (m_finished || m_dragging || m_annotations.editing() || m_selection.isEmpty()
+        || m_redactionDrag || m_requestedRedactions
         || (m_annotations.drawing() && m_annotationTool != AnnotationTool::Arrow)) {
         return {};
     }
     m_annotations.cancelDrawing();
     commitText();
     QImage crop = captureRegion(m_desktop, size(), m_selection);
-    if (!crop.isNull() && !m_annotations.isEmpty()) {
+    if (!crop.isNull() && (!m_annotations.isEmpty() || hasVisibleRedactions())) {
         const QRect pixels = capturePixelRect(m_desktop.size(), size(), m_selection);
         crop = crop.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         QPainter painter(&crop);
         painter.translate(-pixels.x(), -pixels.y());
+        painter.save();
         painter.scale(qreal(m_desktop.width()) / width(), qreal(m_desktop.height()) / height());
         painter.setClipRect(m_selection);
         m_annotations.paint(painter);
+        painter.restore();
+        paintRedactions(painter, false);
     }
     return crop;
 }
@@ -686,9 +750,11 @@ void SelectionOverlay::setAnnotationTool(AnnotationTool tool)
 {
     commitText();
     m_annotations.cancelDrawing();
+    setRedactionMode(false);
     m_annotationTool = tool;
     if (tool != AnnotationTool::None) {
         m_annotations.deselect();
+        m_selectedRedaction = -1;
     }
     for (auto *button : m_annotationButtons->buttons()) {
         const auto kind = static_cast<AnnotationTool>(m_annotationButtons->id(button));
@@ -725,7 +791,7 @@ void SelectionOverlay::updateAnnotationOptions()
 
 void SelectionOverlay::removeAnnotation()
 {
-    if (m_finished || m_dragging || !m_annotations.removeSelected()) {
+    if (m_finished || m_dragging || m_redactionDrag || removeSelectedRedaction() || !m_annotations.removeSelected()) {
         return;
     }
     updateAnnotationOptions();
@@ -763,7 +829,11 @@ void SelectionOverlay::recognizeSelection()
 {
     commitText();
     m_annotations.cancelDrawing();
-    m_recognition->recognize(captureRegion(m_desktop, size(), m_selection));
+    const QImage image = hasVisibleRedactions() ? renderSelection() : captureRegion(m_desktop, size(), m_selection);
+    if (image.isNull() || m_requestedRedactions) {
+        return;
+    }
+    m_recognition->recognize(image);
     if (m_recognition->isVisible()) {
         m_toolbar->hide();
         updateColorBubble();
@@ -774,6 +844,7 @@ void SelectionOverlay::recognizeSelection()
 void SelectionOverlay::startScrollCapture()
 {
     if (m_finished || m_selection.isEmpty() || m_dragging || m_annotations.editing()
+        || m_redactionDrag || m_requestedRedactions || hasVisibleRedactions()
         || (m_annotations.drawing() && m_annotationTool != AnnotationTool::Arrow)) {
         return;
     }
@@ -821,6 +892,7 @@ QRect SelectionOverlay::pixelAt(const QPointF &position) const
 void SelectionOverlay::updateColorBubble(bool copied)
 {
     const QRect pixel = m_dragging || m_annotations.drawing() || m_annotations.editing()
+        || m_redactionMode || m_redactionDrag || redactionAt(m_pointer) >= 0
         || m_textEditor->isVisible() || m_recognition->isVisible() || m_toolHint->isVisible()
         || (m_sizeEditor->isVisible() && m_sizeEditor->geometry().contains(m_pointer.toPoint()))
         ? QRect() : pixelAt(m_pointer);
@@ -846,7 +918,7 @@ void SelectionOverlay::copyColor()
 void SelectionOverlay::copyColorAt(const QPointF &position)
 {
     const QRect pixel = pixelAt(position);
-    if (!pixel.isEmpty()) {
+    if (!pixel.isEmpty() && redactionAt(position) < 0) {
         QApplication::clipboard()->setText(colorValue(m_desktop.pixelColor(pixel.topLeft()), m_colorFormat));
         m_pointer = position;
         updateColorBubble(true);
@@ -859,5 +931,6 @@ void SelectionOverlay::cancelSelection()
         return;
     }
     m_finished = true;
+    stopRedactionScan();
     emit cancelled();
 }

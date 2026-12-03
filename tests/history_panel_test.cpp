@@ -1,6 +1,7 @@
 #include "history/capture_history.h"
 #include "history/history_panel.h"
 
+#include <QLabel>
 #include <QListView>
 #include <QMouseEvent>
 #include <QScrollBar>
@@ -49,6 +50,9 @@ void HistoryPanelTest::altClickTogglesEntries()
     HistoryPanel panel(history);
     panel.resize(300, 300);
     panel.show();
+    const auto *selectionHint = panel.findChild<QLabel *>(QStringLiteral("historySelectionHint"));
+    QVERIFY(selectionHint && selectionHint->isVisible());
+    QCOMPARE(selectionHint->text(), QStringLiteral("按住 Alt 点击，或拖动框选多张。"));
     auto *view = panel.view();
     const auto top = history.index(0, 0);
     const auto bottom = history.index(3, 0);

@@ -9,7 +9,7 @@
 #include <cmath>
 
 namespace {
-constexpr int buttonWidth = 38;
+constexpr int buttonWidth = 35;
 constexpr int buttonHeight = 40;
 constexpr int padding = 5;
 constexpr int separatorGap = 1;
@@ -53,10 +53,18 @@ SelectionToolbar::SelectionToolbar(QWidget *parent)
 
 void SelectionToolbar::addButton(QPushButton *button)
 {
-    button->setFixedSize(buttonWidth, buttonHeight);
-    button->setIconSize(QSize(iconSize, iconSize));
-    m_buttons.append(button);
-    m_grid->addWidget(button, 0, int(m_buttons.size()) - 1);
+    addAdjacentButtons({button});
+}
+
+void SelectionToolbar::addAdjacentButtons(std::initializer_list<QPushButton *> buttons)
+{
+    m_buttonGroups.append(int(buttons.size()));
+    for (auto *button : buttons) {
+        button->setFixedSize(buttonWidth, buttonHeight);
+        button->setIconSize(QSize(iconSize, iconSize));
+        m_buttons.append(button);
+        m_grid->addWidget(button, 0, int(m_buttons.size()) - 1);
+    }
 }
 
 void SelectionToolbar::addSeparator()
@@ -85,10 +93,23 @@ void SelectionToolbar::fitWidth(int available)
     }
     m_columns = columns;
     clearHover();
-    for (int i = 0; i < count; ++i) {
-        auto *button = m_buttons.at(i);
-        m_grid->removeWidget(button);
-        m_grid->addWidget(button, i / columns, i % columns);
+    int index = 0;
+    int row = 0;
+    int column = 0;
+    for (int group : m_buttonGroups) {
+        if (group <= columns && column + group > columns) {
+            ++row;
+            column = 0;
+        }
+        for (int i = 0; i < group; ++i) {
+            auto *button = m_buttons.at(index++);
+            m_grid->removeWidget(button);
+            m_grid->addWidget(button, row, column);
+            if (++column == columns) {
+                ++row;
+                column = 0;
+            }
+        }
     }
 }
 

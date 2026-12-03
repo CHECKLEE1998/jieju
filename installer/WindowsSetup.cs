@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -40,13 +41,14 @@ static class WindowsSetup
                 return 1;
         }
 
+        Version previousVersion = null;
         try
         {
             directory = Path.GetFullPath(directory);
             if (unattended)
                 Install(directory, oldPid);
             else
-                ShowProgress(directory, oldPid);
+                previousVersion = ShowProgress(directory, oldPid);
         }
         catch (Exception error)
         {
@@ -55,19 +57,36 @@ static class WindowsSetup
             return 3;
         }
 
-        if (!unattended)
+        return unattended || RelaunchApp(directory, previousVersion) ? 0 : 4;
+    }
+
+    private static bool RelaunchApp(string directory, Version previousVersion)
+    {
+        var start = new ProcessStartInfo(Path.Combine(directory, AppFile)) {
+            WorkingDirectory = directory,
+            Arguments = previousVersion == null ? "" : "--updated-from " + previousVersion,
+            UseShellExecute = false
+        };
+        do
         {
-            try
-            {
-                Process.Start(new ProcessStartInfo(Path.Combine(directory, AppFile)) { WorkingDirectory = directory });
-            }
-            catch (Exception)
-            {
-                MessageBox.Show("安装已完成。请从安装目录打开 Jieju.exe。", Title,
-                                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
+            if (TryStartApp(start))
+                return true;
         }
-        return 0;
+        while (MessageBox.Show("安装已完成，截居未能重新打开。可以重试，或从以下位置手动打开。" +
+                               Environment.NewLine + Environment.NewLine + start.FileName,
+                               Title, MessageBoxButtons.RetryCancel, MessageBoxIcon.Warning) == DialogResult.Retry);
+        return false;
+    }
+
+    private static bool TryStartApp(ProcessStartInfo start)
+    {
+        try
+        {
+            using (var app = Process.Start(start))
+                return app != null && (!app.WaitForExit(1500) || app.ExitCode == 0);
+        }
+        catch (Win32Exception) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     private static string ChooseDirectory()
@@ -113,9 +132,11 @@ static class WindowsSetup
         };
     }
 
-    private static void ShowProgress(string directory, int oldPid)
+    private static Version ShowProgress(string directory, int oldPid)
     {
         Exception failure = null;
+        Version previousVersion = null;
+        bool finished = false;
         using (var dialog = NewDialog(Title))
         {
             dialog.ClientSize = new Size(490, 85);
@@ -123,19 +144,28 @@ static class WindowsSetup
             dialog.Padding = new Padding(16);
             dialog.Controls.Add(new Label { Text = "正在安装截居…", Dock = DockStyle.Top });
             dialog.Controls.Add(new ProgressBar { Style = ProgressBarStyle.Marquee, Dock = DockStyle.Bottom });
+            dialog.FormClosing += delegate(object sender, FormClosingEventArgs args)
+            {
+                if (!finished && args.CloseReason != CloseReason.WindowsShutDown)
+                    args.Cancel = true;
+            };
             dialog.Shown += async delegate
             {
-                try { await Task.Run(() => Install(directory, oldPid)); }
+                try { previousVersion = await Task.Run(() => Install(directory, oldPid)); }
                 catch (Exception error) { failure = error; }
+                finished = true;
                 dialog.Close();
             };
             dialog.ShowDialog();
         }
+        if (!finished)
+            throw new IOException("安装提前结束，请重新运行安装程序。");
         if (failure != null)
             throw new IOException(failure.Message, failure);
+        return previousVersion;
     }
 
-    private static void Install(string directory, int oldPid)
+    private static Version Install(string directory, int oldPid)
     {
         if (directory.TrimEnd(Path.DirectorySeparatorChar) == Path.GetPathRoot(directory).TrimEnd(Path.DirectorySeparatorChar))
             throw new IOException("请选择单独的截居文件夹。");
@@ -159,8 +189,11 @@ static class WindowsSetup
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
                     archive.ExtractToDirectory(payload);
                 payload = Path.Combine(payload, "Jieju");
-                if (!File.Exists(Path.Combine(payload, AppFile)))
+                string replacement = Path.Combine(payload, AppFile);
+                if (!File.Exists(replacement))
                     throw new IOException("安装包内容不完整，请重新下载安装包。");
+                var previousVersion = ReadAppVersion(executable);
+                var installedVersion = ReadAppVersion(replacement);
                 var files = Directory.GetFiles(payload, "*", SearchOption.AllDirectories)
                     .Select(file => file.Substring(payload.Length + 1))
                     .OrderBy(file => file == AppFile ? 0 : 1)
@@ -168,6 +201,8 @@ static class WindowsSetup
                     .ToList();
                 ReplaceFiles(files, ref preserveBackup);
                 RemoveLegacyTranslation(directory);
+                return previousVersion != null && installedVersion != null && previousVersion < installedVersion
+                    ? previousVersion : null;
             }
             finally
             {
@@ -175,6 +210,15 @@ static class WindowsSetup
                     TryDeleteDirectory(work);
             }
         }
+    }
+
+    private static Version ReadAppVersion(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        var version = FileVersionInfo.GetVersionInfo(path);
+        return string.IsNullOrEmpty(version.FileVersion)
+            ? null : new Version(version.FileMajorPart, version.FileMinorPart, version.FileBuildPart);
     }
 
     private static void WaitForApp(string executable, int pid)

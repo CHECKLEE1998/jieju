@@ -5,6 +5,7 @@
 
 class CaptureHistory;
 class QImage;
+class QLabel;
 class QListView;
 class QPushButton;
 class QStackedLayout;
@@ -34,5 +35,6 @@ private:
     CaptureHistory &m_history;
     QListView *m_view;
     QPushButton *m_clear;
+    QLabel *m_selectionHint;
     QStackedLayout *m_entries;
 };
