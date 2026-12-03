@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
-project(Jieju VERSION 0.10.1 LANGUAGES CXX)
+project(Jieju VERSION 0.11.0 LANGUAGES CXX)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
 
 if(MSVC)
@@ -39,12 +39,14 @@ qt_add_executable(Jieju WIN32
     src/pins/pinned_images.cpp
     src/settings/global_capture_shortcut.cpp
     src/settings/shortcut_dialog.cpp
+    src/update/app_updater.cpp
+    src/update/update_release.cpp
     src/stitching/stitch_dialog.cpp
     src/ui/app_theme.cpp
     src/ui/image_preview.cpp
     src/ui/window_chrome.cpp
 )
-target_link_libraries(Jieju PRIVATE capture_region Qt6::Widgets)
+target_link_libraries(Jieju PRIVATE capture_region Qt6::Widgets Qt6::Network)
 target_compile_definitions(Jieju PRIVATE JIEJU_VERSION="${PROJECT_VERSION}")
 qt_add_resources(Jieju "branding"
     PREFIX "/branding"
@@ -70,6 +72,12 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    qt_add_executable(update_release_test tests/update_release_test.cpp src/update/update_release.cpp)
+    target_include_directories(update_release_test PRIVATE src)
+    target_compile_features(update_release_test PRIVATE cxx_std_17)
+    target_link_libraries(update_release_test PRIVATE Qt6::Core Qt6::Test)
+    add_test(NAME update_release_test COMMAND update_release_test -o -,txt)
+
     qt_add_executable(capture_region_test tests/capture_region_test.cpp)
     target_link_libraries(capture_region_test PRIVATE capture_region Qt6::Test)
     add_test(NAME capture_region_test COMMAND capture_region_test -o -,txt)

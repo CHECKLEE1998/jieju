@@ -2,6 +2,8 @@
 /out/
 /dist/
 /Jieju-Windows-x64.zip
+/Jieju-Windows-x64-Setup.exe
+/Jieju-Windows-x64/
 /.Jieju-Windows-x64-*.tmp
 /.vs/
 /CMakeUserPresets.json
