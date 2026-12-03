@@ -16,6 +16,34 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
 {
     QPainterPath path;
     switch (glyph) {
+    case ToolGlyph::Keyboard:
+        path.addRoundedRect(QRectF(2.3, 4.1, 13.4, 9.8), 2.1, 2.1);
+        for (const qreal x : {5.6, 9.0, 12.4}) {
+            path.moveTo(x, 7.4);
+            path.lineTo(x + 0.1, 7.4);
+        }
+        path.moveTo(6.4, 10.7);
+        path.lineTo(11.6, 10.7);
+        break;
+    case ToolGlyph::Appearance:
+        path.addEllipse(QRectF(2.7, 2.7, 12.6, 12.6));
+        path.moveTo(9, 3);
+        path.lineTo(9, 15);
+        break;
+    case ToolGlyph::Info:
+        path.addEllipse(QRectF(2.7, 2.7, 12.6, 12.6));
+        path.moveTo(9, 6);
+        path.lineTo(9, 6.1);
+        path.moveTo(9, 8.7);
+        path.lineTo(9, 12.1);
+        break;
+    case ToolGlyph::Mosaic:
+        for (const QPointF &point : {QPointF(2.5, 2.5), QPointF(11.5, 2.5), QPointF(7.0, 7.0),
+                                     QPointF(2.5, 11.5), QPointF(11.5, 11.5)}) {
+            path.addRoundedRect(QRectF(point, QSizeF(4, 4)), 0.8, 0.8);
+        }
+        painter.fillPath(path, painter.pen().color());
+        return;
     case ToolGlyph::Settings: {
         const QPointF center(9, 9);
         path.setFillRule(Qt::WindingFill);
@@ -75,6 +103,24 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
         path.lineTo(4.4, 14.8);
         path.lineTo(13.6, 14.8);
         path.lineTo(15.2, 11.7);
+        break;
+    case ToolGlyph::FolderSave:
+        path.moveTo(2.6, 12.9);
+        path.lineTo(2.6, 5.5);
+        path.quadTo(2.6, 4.0, 4.1, 4.0);
+        path.lineTo(7.1, 4.0);
+        path.lineTo(8.7, 5.8);
+        path.lineTo(13.8, 5.8);
+        path.quadTo(15.4, 5.8, 15.4, 7.4);
+        path.lineTo(15.4, 12.9);
+        path.quadTo(15.4, 14.5, 13.8, 14.5);
+        path.lineTo(4.2, 14.5);
+        path.quadTo(2.6, 14.5, 2.6, 12.9);
+        path.moveTo(9, 8.1);
+        path.lineTo(9, 12.0);
+        path.moveTo(7.4, 10.6);
+        path.lineTo(9, 12.2);
+        path.lineTo(10.6, 10.6);
         break;
     case ToolGlyph::Pointer:
         path.moveTo(4.4, 2.6);

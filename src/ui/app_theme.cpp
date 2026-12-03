@@ -54,6 +54,7 @@ constexpr auto appStyle = R"(
         border: 1px solid palette(mid); }
     QLabel#previewTitle, QLabel#historyTitle { color: palette(window-text); font-size: 14px; font-weight: 600; }
     QLabel#dimensions { color: %1; font-size: 12px; }
+    QLabel#historySelectionHint { color: %1; font-size: 12px; }
     QLabel#status, QLabel#settingsHint, QLabel#historyEmpty { color: %1; font-size: 13px; }
     QLabel#settingsError, QLabel#stitchError { color: %2; font-size: 13px; }
     QLabel#settingsTitle { color: palette(window-text); font-size: 15px; font-weight: 600; }
@@ -96,10 +97,32 @@ constexpr auto appStyle = R"(
     QPushButton#windowClose:hover:pressed,
     QPushButton#clearHistory:hover:pressed, QToolButton#deleteHistoryEntry:hover:pressed,
     QPushButton#confirmClearHistory:hover:pressed { background: #c50f1f; border-color: #c50f1f; }
-    QPushButton#settingsButton { background: transparent; border-color: transparent; padding: 0; }
-    QPushButton#settingsButton:hover { background: palette(midlight); }
-    QPushButton#settingsButton:pressed { background: palette(highlight); }
-    QPushButton#settingsButton:focus { border-color: palette(link); padding: 0; }
+    QPushButton#settingsButton, QPushButton#updateDownload {
+        background: transparent; border-color: transparent; padding: 0; }
+    QPushButton#settingsButton:hover, QPushButton#updateDownload:hover { background: palette(midlight); }
+    QPushButton#settingsButton:pressed, QPushButton#updateDownload:pressed { background: palette(highlight); }
+    QPushButton#settingsButton:focus, QPushButton#updateDownload:focus { border-color: palette(link); padding: 0; }
+    QPushButton[settingsTab="true"] {
+        color: palette(window-text); background: transparent; border: 1px solid transparent;
+        border-left: 3px solid transparent; border-radius: 7px;
+        padding: 0 10px; min-height: 34px; text-align: left; font-size: 13px; }
+    QPushButton[settingsTab="true"]:hover { background: palette(light); }
+    QPushButton[settingsTab="true"]:checked {
+        background: palette(midlight); border-left-color: palette(link); font-weight: 600; }
+    QPushButton[settingsTab="true"]:focus { border-color: palette(link); }
+    QPlainTextEdit#releaseNotesBody {
+        color: palette(text); background: palette(alternate-base); border: 1px solid palette(mid);
+        border-radius: 8px; padding: 8px; font-size: 13px; }
+    QPlainTextEdit#releaseNotesBody:focus { border-color: palette(link); }
+    QPlainTextEdit#releaseNotesBody QScrollBar:vertical {
+        background: transparent; border: none; width: 10px; margin: 3px 0; }
+    QPlainTextEdit#releaseNotesBody QScrollBar::handle:vertical {
+        background: palette(mid); border-radius: 4px; min-height: 22px; margin: 0 1px; }
+    QPlainTextEdit#releaseNotesBody QScrollBar::handle:vertical:hover { background: palette(link); }
+    QPlainTextEdit#releaseNotesBody QScrollBar::add-line:vertical, QPlainTextEdit#releaseNotesBody QScrollBar::sub-line:vertical {
+        background: transparent; border: none; height: 0; }
+    QPlainTextEdit#releaseNotesBody QScrollBar::add-page:vertical, QPlainTextEdit#releaseNotesBody QScrollBar::sub-page:vertical {
+        background: transparent; }
     QPushButton#windowClose { background: transparent; border: none; border-radius: 7px; }
     QPushButton#windowClose:focus { border: 1px solid palette(link); }
     QKeySequenceEdit QLineEdit { color: palette(text); background: palette(base);
