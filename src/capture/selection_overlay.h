@@ -54,6 +54,8 @@ private:
     void updateSizeEditor();
     void resizeSelection(const QSize &pixels);
     void finishSelection(bool pin);
+    void downloadSelection();
+    QImage renderSelection();
     void cancelSelection();
     void setAnnotationTool(AnnotationTool tool);
     void finishAnnotation(const QMouseEvent *event);

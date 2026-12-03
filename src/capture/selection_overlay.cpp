@@ -4,6 +4,8 @@
 #include "selection_size_editor.h"
 #include "selection_toolbar.h"
 #include "text_recognition_panel.h"
+#include "output/image_clipboard.h"
+#include "output/png_dialog.h"
 #include "ui/resize_handles.h"
 #include "ui/tool_icons.h"
 
@@ -19,8 +21,10 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QPointer>
 #include <QScreen>
 #include <QShortcut>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QtMath>
@@ -110,7 +114,9 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
                                     QColor(light ? "#147344" : "#79e5ad"), tr("确认并复制截图"), tr("确认并复制截图（Enter）"));
     auto *pin = selectionButton(m_toolbar, QStringLiteral("pinSelection"), ToolGlyph::Pin,
                                 toolColor, tr("贴到桌面"), tr("贴到桌面（P）"));
-    for (auto *button : {extract, scroll, pin, cancel, confirm}) {
+    auto *download = selectionButton(m_toolbar, QStringLiteral("downloadSelection"), ToolGlyph::Save,
+                                     toolColor, tr("下载 PNG"), tr("下载 PNG（Ctrl+S）"));
+    for (auto *button : {extract, scroll, pin, download, cancel, confirm}) {
         m_toolbar->addButton(button);
     }
     m_toolbar->adjustSize();
@@ -153,6 +159,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     });
     connect(cancel, &QPushButton::clicked, this, &SelectionOverlay::cancelSelection);
     connect(pin, &QPushButton::clicked, this, [this] { finishSelection(true); });
+    connect(download, &QPushButton::clicked, this, &SelectionOverlay::downloadSelection);
     connect(confirm, &QPushButton::clicked, this, [this] { finishSelection(false); });
     connect(screen, &QScreen::geometryChanged, this, &SelectionOverlay::cancelSelection);
 
@@ -166,6 +173,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     }
     auto *pinShortcut = new QShortcut(QKeySequence(Qt::Key_P), this, [this] { finishSelection(true); });
     pinShortcut->setContext(Qt::WidgetShortcut);
+    new QShortcut(QKeySequence::Save, this, this, &SelectionOverlay::downloadSelection);
     auto *colorShortcut = new QShortcut(QKeySequence(Qt::Key_C), this, this, &SelectionOverlay::copyColor);
     colorShortcut->setAutoRepeat(false);
     colorShortcut->setContext(Qt::WidgetShortcut);
@@ -620,32 +628,57 @@ void SelectionOverlay::resizeSelection(const QSize &pixels)
     update();
 }
 
-void SelectionOverlay::finishSelection(bool pin)
+QImage SelectionOverlay::renderSelection()
 {
     if (m_finished || m_dragging || m_annotations.editing() || m_selection.isEmpty()
         || (m_annotations.drawing() && m_annotationTool != AnnotationTool::Arrow)) {
-        return;
+        return {};
     }
     m_annotations.cancelDrawing();
     commitText();
     QImage crop = captureRegion(m_desktop, size(), m_selection);
-    if (!crop.isNull()) {
-        if (!m_annotations.isEmpty()) {
-            const QRect pixels = capturePixelRect(m_desktop.size(), size(), m_selection);
-            crop = crop.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-            QPainter painter(&crop);
-            painter.translate(-pixels.x(), -pixels.y());
-            painter.scale(qreal(m_desktop.width()) / width(), qreal(m_desktop.height()) / height());
-            painter.setClipRect(m_selection);
-            m_annotations.paint(painter);
-        }
-        m_finished = true;
-        if (pin) {
-            emit pinned(crop, m_selection.toAlignedRect().translated(geometry().topLeft()));
-        } else {
-            QApplication::clipboard()->setImage(crop);
-            emit captured(crop);
-        }
+    if (!crop.isNull() && !m_annotations.isEmpty()) {
+        const QRect pixels = capturePixelRect(m_desktop.size(), size(), m_selection);
+        crop = crop.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&crop);
+        painter.translate(-pixels.x(), -pixels.y());
+        painter.scale(qreal(m_desktop.width()) / width(), qreal(m_desktop.height()) / height());
+        painter.setClipRect(m_selection);
+        m_annotations.paint(painter);
+    }
+    return crop;
+}
+
+void SelectionOverlay::finishSelection(bool pin)
+{
+    const QImage crop = renderSelection();
+    if (crop.isNull()) {
+        return;
+    }
+    m_finished = true;
+    if (pin) {
+        emit pinned(crop, m_selection.toAlignedRect().translated(geometry().topLeft()));
+    } else {
+        copyImageToClipboard(crop);
+        emit captured(crop);
+    }
+}
+
+void SelectionOverlay::downloadSelection()
+{
+    const QImage crop = renderSelection();
+    if (crop.isNull()) {
+        return;
+    }
+    const QPointer<SelectionOverlay> overlay(this);
+    const auto saved = savePngWithDialog(this, crop);
+    if (!overlay || m_finished) {
+        return;
+    }
+    setFocus(Qt::OtherFocusReason);
+    const QString message = saved.path.isEmpty() ? saved.error : tr("已下载 %1").arg(QFileInfo(saved.path).fileName());
+    if (!message.isEmpty()) {
+        QToolTip::showText(m_toolbar->mapToGlobal(m_toolbar->rect().bottomRight()), message, this);
     }
 }
 
