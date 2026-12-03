@@ -7,6 +7,7 @@
 class QKeySequenceEdit;
 class QLabel;
 class QStackedLayout;
+class AppUpdater;
 
 QKeySequence defaultCaptureShortcut();
 bool isCaptureShortcutAvailable(const QKeySequence &shortcut);
@@ -16,7 +17,8 @@ class ShortcutDialog final : public QDialog
     Q_OBJECT
 
 public:
-    ShortcutDialog(const QKeySequence &shortcut, std::function<QString(const QKeySequence &)> saveShortcut,
+    ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater,
+                   std::function<QString(const QKeySequence &)> saveShortcut,
                    QWidget *parent = nullptr);
     void recordShortcut(const QKeySequence &shortcut);
 
