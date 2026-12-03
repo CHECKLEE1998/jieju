@@ -23,11 +23,11 @@ constexpr int glowMargin = 12;
 const QSize glowPadding(2 * glowMargin, 2 * glowMargin);
 
 constexpr auto contextMenuStyle = R"(
-    QMenu { color: #eeeff2; background: #202125; border: 1px solid #494b53;
+    QMenu { color: palette(window-text); background: palette(alternate-base); border: 1px solid palette(mid);
         border-radius: 12px; padding: 5px; font-size: 14px; }
     QMenu::item { min-width: 144px; min-height: 24px; margin: 1px 0;
         border-radius: 7px; padding: 7px 14px; }
-    QMenu::item:selected { color: #f2f3f5; background: #395578; }
+    QMenu::item:selected { color: palette(highlighted-text); background: palette(highlight); }
 )";
 
 QRect fitOnScreen(const QRect &placement, const QScreen *screen)
