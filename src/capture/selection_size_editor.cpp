@@ -12,13 +12,13 @@ SelectionSizeEditor::SelectionSizeEditor(QWidget *parent)
     setAttribute(Qt::WA_NoMousePropagation);
     setCursor(Qt::ArrowCursor);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#selectionSizeEditor { background: rgba(31, 32, 36, 235); border: 1px solid #54565f;
+        QFrame#selectionSizeEditor { background: palette(alternate-base); border: 1px solid palette(mid);
                                      border-radius: 7px; }
-        QLabel { color: #c7c9d1; }
-        QSpinBox { color: #eeeff2; background: transparent; border: 1px solid transparent;
+        QLabel { color: palette(window-text); }
+        QSpinBox { color: palette(text); background: transparent; border: 1px solid transparent;
                    border-radius: 4px; font-size: 13px; font-weight: 600; }
-        QSpinBox:hover { background: #393b44; }
-        QSpinBox:focus { background: #202125; border-color: #8bb9ff; }
+        QSpinBox:hover { background: palette(button); }
+        QSpinBox:focus { background: palette(base); border-color: palette(link); }
     )"));
 
     m_width->setObjectName(QStringLiteral("selectionWidth"));

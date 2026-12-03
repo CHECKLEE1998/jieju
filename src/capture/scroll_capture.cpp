@@ -46,8 +46,8 @@ private:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QColor(QStringLiteral("#494b53")));
-        painter.setBrush(QColor(QStringLiteral("#202125")));
+        painter.setPen(palette().color(QPalette::Mid));
+        painter.setBrush(palette().alternateBase());
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
     }
 };
@@ -206,14 +206,14 @@ void ScrollCapture::showPreview(QScreen *screen, const QRect &geometry)
     panel->setObjectName(QStringLiteral("scrollCapturePreview"));
     panel->setWindowTitle(tr("长截图"));
     panel->setStyleSheet(QStringLiteral(R"(
-        QLabel#scrollCaptureImage { background: #18191c; border: 1px solid #383a42; border-radius: 6px; }
-        QPushButton#scrollCaptureCancel { color: #e6e7eb; background: #373a42; border-color: #575c68; }
-        QPushButton#scrollCaptureCancel:hover { background: #41526b; }
-        QPushButton#scrollCaptureCancel:pressed { background: #303c51; }
-        QPushButton#scrollCaptureCancel:focus { border-color: #86b7ff; }
-        QPushButton#scrollCaptureConfirm:enabled { background: #395578; border-color: #6489bf; }
-        QPushButton#scrollCaptureConfirm:hover { background: #456892; }
-        QPushButton#scrollCaptureConfirm:focus { border-color: #86b7ff; }
+        QLabel#scrollCaptureImage { background: palette(base); border: 1px solid palette(mid); border-radius: 6px; }
+        QPushButton#scrollCaptureCancel { color: palette(button-text); background: palette(button); border-color: palette(mid); }
+        QPushButton#scrollCaptureCancel:hover { background: palette(midlight); }
+        QPushButton#scrollCaptureCancel:pressed { background: palette(highlight); }
+        QPushButton#scrollCaptureCancel:focus { border-color: palette(link); }
+        QPushButton#scrollCaptureConfirm:enabled { background: palette(highlight); border-color: palette(link); }
+        QPushButton#scrollCaptureConfirm:hover { background: palette(midlight); }
+        QPushButton#scrollCaptureConfirm:focus { border-color: palette(link); }
     )"));
 
     auto *layout = new QVBoxLayout(panel.get());

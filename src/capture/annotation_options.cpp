@@ -38,7 +38,7 @@ protected:
             const QRect rect = style()->subControlRect(QStyle::CC_SpinBox, &option, button, this);
             const QRectF background = QRectF(rect).adjusted(1, 1, -1, -1);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(active ? QColor("#3c4e6c") : QColor("#343842"));
+            painter.setBrush(option.palette.brush(active ? QPalette::Midlight : QPalette::Button));
             painter.drawRoundedRect(background, 3, 3);
 
             const QPointF center = background.center();
@@ -46,7 +46,8 @@ protected:
             const QPointF arrow[] = {center + QPointF(-3.5, -1.5 * direction),
                                      center + QPointF(0, 2 * direction),
                                      center + QPointF(3.5, -1.5 * direction)};
-            painter.setPen(QPen(enabled ? QColor("#f1f3f7") : QColor("#838994"), 1.6,
+            painter.setPen(QPen(option.palette.color(enabled ? QPalette::Active : QPalette::Disabled,
+                                                     QPalette::ButtonText), 1.6,
                                 Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             painter.drawPolyline(arrow, 3);
         }
@@ -63,14 +64,14 @@ AnnotationOptions::AnnotationOptions(QWidget *parent)
 {
     setObjectName(QStringLiteral("annotationOptions"));
     setStyleSheet(QStringLiteral(R"(
-        QFrame#annotationOptions { border: none; border-top: 1px solid rgba(215, 223, 244, 40); }
-        QLabel { color: #c7c9d1; }
+        QFrame#annotationOptions { border: none; border-top: 1px solid palette(mid); }
+        QLabel { color: palette(window-text); }
         QPushButton { border: 2px solid transparent; border-radius: 5px; }
-        QPushButton:hover, QPushButton:focus { border-color: #9fa5b3; }
-        QPushButton:checked { border-color: #e0e1e6; }
-        QSpinBox { color: #eeeff2; background: #18191c; border: 1px solid #494b53;
+        QPushButton:hover, QPushButton:focus { border-color: palette(link); }
+        QPushButton:checked { border-color: palette(window-text); }
+        QSpinBox { color: palette(text); background: palette(base); border: 1px solid palette(mid);
                    border-radius: 5px; padding-left: 5px; }
-        QSpinBox:focus { border-color: #8bb9ff; }
+        QSpinBox:focus { border-color: palette(link); }
         QSpinBox::up-button, QSpinBox::down-button { width: 22px; }
     )"));
     auto *layout = new QHBoxLayout(this);

@@ -119,10 +119,10 @@ ColorBubble::ColorBubble(QWidget *parent)
     setAccessibleName(tr("指针下的颜色"));
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#colorBubble { background: #202125; border: 1px solid #494b53; border-radius: 10px; }
-        QLabel#colorValue { color: #f2f2f4; font-size: 14px; font-weight: 600; }
-        QLabel#colorCoordinates { color: #c7c8ce; font-size: 12px; }
-        QLabel#colorHint { color: #afb2bb; font-size: 12px; }
+        QFrame#colorBubble { background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 10px; }
+        QLabel#colorValue { color: palette(window-text); font-size: 14px; font-weight: 600; }
+        QLabel#colorCoordinates { font-size: 12px; }
+        QLabel#colorHint { font-size: 12px; }
     )"));
 
     auto *layout = new QVBoxLayout(this);
@@ -131,9 +131,11 @@ ColorBubble::ColorBubble(QWidget *parent)
     layout->addWidget(m_magnifier);
     layout->addSpacing(3);
     m_coordinates->setObjectName(QStringLiteral("colorCoordinates"));
+    m_coordinates->setForegroundRole(QPalette::PlaceholderText);
     layout->addWidget(m_coordinates);
 
     m_hint->setObjectName(QStringLiteral("colorHint"));
+    m_hint->setForegroundRole(QPalette::PlaceholderText);
     m_hint->setText(tr("C 拾取颜色  ·  Tab 切换格式"));
     layout->addWidget(m_hint);
     layout->addSpacing(2);
