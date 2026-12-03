@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Jieju VERSION 0.12.0 LANGUAGES CXX)
+project(Jieju VERSION 1.0.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
@@ -13,6 +13,11 @@ target_include_directories(capture_region PUBLIC src)
 target_compile_features(capture_region PUBLIC cxx_std_17)
 target_link_libraries(capture_region PUBLIC Qt6::Gui)
 
+add_library(png_output STATIC src/output/png_files.cpp src/output/image_clipboard.cpp)
+target_include_directories(png_output PUBLIC src)
+target_compile_features(png_output PUBLIC cxx_std_17)
+target_link_libraries(png_output PUBLIC Qt6::Gui)
+
 set(selection_sources
     src/capture/selection_overlay.cpp
     src/capture/selection_edit.cpp
@@ -22,6 +27,7 @@ set(selection_sources
     src/capture/annotation_layer.cpp
     src/capture/annotation_options.cpp
     src/capture/text_recognition_panel.cpp
+    src/output/png_dialog.cpp
     src/ui/tool_icons.cpp
 )
 
@@ -46,7 +52,7 @@ qt_add_executable(Jieju WIN32
     src/ui/image_preview.cpp
     src/ui/window_chrome.cpp
 )
-target_link_libraries(Jieju PRIVATE capture_region Qt6::Widgets Qt6::Network)
+target_link_libraries(Jieju PRIVATE capture_region png_output Qt6::Widgets Qt6::Network)
 target_compile_definitions(Jieju PRIVATE JIEJU_VERSION="${PROJECT_VERSION}")
 qt_add_resources(Jieju "branding"
     PREFIX "/branding"
@@ -72,6 +78,14 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    if(WIN32)
+        qt_add_executable(window_chrome_test tests/window_chrome_test.cpp src/ui/window_chrome.cpp src/ui/tool_icons.cpp)
+        target_include_directories(window_chrome_test PRIVATE src)
+        target_compile_features(window_chrome_test PRIVATE cxx_std_17)
+        target_link_libraries(window_chrome_test PRIVATE Qt6::Widgets Qt6::Test dwmapi user32)
+        add_test(NAME window_chrome_test COMMAND window_chrome_test -platform windows -o -,txt)
+    endif()
+
     qt_add_executable(app_theme_test tests/app_theme_test.cpp src/ui/app_theme.cpp src/ui/tool_icons.cpp)
     target_include_directories(app_theme_test PRIVATE src)
     target_compile_features(app_theme_test PRIVATE cxx_std_17)
@@ -95,13 +109,13 @@ if(BUILD_TESTING)
         tests/selection_overlay_test.cpp
         ${selection_sources}
     )
-    target_link_libraries(selection_overlay_test PRIVATE capture_region Qt6::Widgets Qt6::Test)
+    target_link_libraries(selection_overlay_test PRIVATE capture_region png_output Qt6::Widgets Qt6::Test)
     add_test(NAME selection_overlay_test COMMAND selection_overlay_test -platform offscreen -o -,txt)
 
     qt_add_executable(capture_history_test tests/capture_history_test.cpp src/history/capture_history.cpp)
     target_include_directories(capture_history_test PRIVATE src)
     target_compile_features(capture_history_test PRIVATE cxx_std_17)
-    target_link_libraries(capture_history_test PRIVATE Qt6::Gui Qt6::Test)
+    target_link_libraries(capture_history_test PRIVATE png_output Qt6::Test)
     add_test(NAME capture_history_test COMMAND capture_history_test -platform offscreen -o -,txt)
 
     qt_add_executable(scroll_stitcher_test tests/scroll_stitcher_test.cpp src/capture/scroll_stitcher.cpp)
@@ -118,7 +132,7 @@ if(BUILD_TESTING)
     )
     target_include_directories(history_panel_test PRIVATE src)
     target_compile_features(history_panel_test PRIVATE cxx_std_17)
-    target_link_libraries(history_panel_test PRIVATE Qt6::Widgets Qt6::Test)
+    target_link_libraries(history_panel_test PRIVATE png_output Qt6::Widgets Qt6::Test)
     add_test(NAME history_panel_test COMMAND history_panel_test -platform offscreen -o -,txt)
 
     qt_add_executable(stitch_dialog_test tests/stitch_dialog_test.cpp src/stitching/stitch_dialog.cpp)
