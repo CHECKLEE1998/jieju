@@ -51,6 +51,8 @@ constexpr auto appStyle = R"(
     QLabel#status, QLabel#settingsHint, QLabel#historyEmpty { color: #b8b9bf; font-size: 13px; }
     QLabel#settingsError { color: #ffc2bc; font-size: 13px; }
     QLabel#settingsTitle { color: #f1f1f3; font-size: 15px; font-weight: 600; }
+    QProgressBar#updateProgress { color: #f1f1f3; background: #24262b; border: none; border-radius: 5px; }
+    QProgressBar#updateProgress::chunk { background: #34527c; border-radius: 5px; }
     QListView#historyList { background: rgba(23, 24, 27, 198); color: #e6e7eb;
         border: none; border-radius: 8px; outline: none; padding: 3px; }
     QListView#historyList::item { min-height: 45px; padding: 3px 65px 3px 6px; border-radius: 6px;
