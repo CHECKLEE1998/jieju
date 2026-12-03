@@ -30,7 +30,7 @@ public:
     void finish(const QPointF &position);
     void cancelDrawing();
     void addText(const QPointF &position, const QString &text, const AnnotationStyle &style);
-    bool beginEdit(const QPointF &position);
+    bool beginEdit(const QPointF &position, AnnotationTool tool);
     void edit(const QPointF &position, const QRectF &limits, bool constrained);
     void finishEdit();
     void deselect();
@@ -38,7 +38,7 @@ public:
     AnnotationTool selectedTool() const;
     AnnotationStyle selectedStyle() const;
     void setSelectedStyle(const AnnotationStyle &style);
-    Qt::CursorShape editCursor(const QPointF &position) const;
+    Qt::CursorShape editCursor(const QPointF &position, AnnotationTool tool) const;
     void clear();
     bool drawing() const;
     bool editing() const;
@@ -64,8 +64,8 @@ private:
 
     using Handles = QList<QPair<Handle, QPointF>>;
     Handles handles(const Mark &mark) const;
-    Handle handleAt(const QPointF &position) const;
-    qsizetype markAt(const QPointF &position) const;
+    Handle handleAt(const QPointF &position, AnnotationTool tool) const;
+    qsizetype markAt(const QPointF &position, AnnotationTool tool) const;
     QRectF markBounds(const Mark &mark) const;
     QFont textFont(const Mark &mark) const;
     QPainterPath markPath(const Mark &mark) const;

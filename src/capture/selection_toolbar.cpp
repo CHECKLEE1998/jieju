@@ -9,12 +9,14 @@
 #include <cmath>
 
 namespace {
-constexpr int buttonWidth = 42;
-constexpr int buttonHeight = 45;
-constexpr int padding = 6;
-constexpr int spacing = 3;
+constexpr int buttonWidth = 38;
+constexpr int buttonHeight = 40;
+constexpr int padding = 5;
+constexpr int separatorGap = 1;
+constexpr int separatorWidth = 1;
+constexpr int spacing = separatorWidth + 2 * separatorGap;
 constexpr int hoverDelay = 100;
-constexpr int singleRowClearance = 48;
+constexpr int singleRowClearance = 96;
 constexpr qreal pi = 3.141592653589793;
 }
 
@@ -55,6 +57,11 @@ void SelectionToolbar::addButton(QPushButton *button)
     button->setIconSize(QSize(iconSize, iconSize));
     m_buttons.append(button);
     m_grid->addWidget(button, 0, int(m_buttons.size()) - 1);
+}
+
+void SelectionToolbar::addSeparator()
+{
+    m_separatorIndex = int(m_buttons.size());
 }
 
 void SelectionToolbar::setOptions(QWidget *options)
@@ -135,6 +142,8 @@ QRectF SelectionToolbar::highlightBounds() const
 void SelectionToolbar::paintEvent(QPaintEvent *event)
 {
     QFrame::paintEvent(event);
+    QPainter painter(this);
+    paintSeparator(painter);
     if (m_to.isEmpty()) {
         return;
     }
@@ -150,9 +159,26 @@ void SelectionToolbar::paintEvent(QPaintEvent *event)
         bounds.adjust(wave * 3, direction.y() >= 0 ? -stretch * 0.3 : -stretch * 0.7,
                       -wave * 3, direction.y() >= 0 ? stretch * 0.7 : stretch * 0.3);
     }
-    QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setBrush(QColor(190, 216, 255, 48));
     painter.setPen(Qt::NoPen);
     painter.drawRoundedRect(bounds, 10 + 6 * wave, 10 + 6 * wave);
+}
+
+void SelectionToolbar::paintSeparator(QPainter &painter) const
+{
+    if (m_separatorIndex <= 0 || m_separatorIndex >= m_buttons.size()) {
+        return;
+    }
+    const QRect before = m_buttons.at(m_separatorIndex - 1)->geometry();
+    const QRect after = m_buttons.at(m_separatorIndex)->geometry();
+    constexpr int inset = 9;
+    const QColor color(231, 233, 240, 56);
+    if (before.top() == after.top()) {
+        painter.fillRect(after.left() - separatorGap - separatorWidth, before.top() + inset,
+                         separatorWidth, before.height() - 2 * inset, color);
+    } else {
+        painter.fillRect(after.left() + inset, after.top() - separatorGap - separatorWidth,
+                         before.right() - after.left() + 1 - 2 * inset, separatorWidth, color);
+    }
 }

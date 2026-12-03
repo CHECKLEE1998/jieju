@@ -6,19 +6,60 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStyleOptionSpinBox>
+#include <QStylePainter>
 
 #include <array>
 
 namespace {
 const std::array<QColor, 3> annotationColors = {QColor("#ff7d85"), QColor("#79e5ad"), QColor("#8bb9ff")};
+
+class AnnotationSpinBox final : public QSpinBox
+{
+public:
+    using QSpinBox::QSpinBox;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QStyleOptionSpinBox option;
+        initStyleOption(&option);
+        QStylePainter painter(this);
+        const auto buttons = QStyle::SC_SpinBoxUp | QStyle::SC_SpinBoxDown;
+        QStyleOptionSpinBox field = option;
+        field.subControls &= ~buttons;
+        painter.drawComplexControl(QStyle::CC_SpinBox, field);
+
+        painter.setRenderHint(QPainter::Antialiasing);
+        for (const auto button : {QStyle::SC_SpinBoxUp, QStyle::SC_SpinBoxDown}) {
+            const bool up = button == QStyle::SC_SpinBoxUp;
+            const bool enabled = isEnabled() && option.stepEnabled.testFlag(up ? StepUpEnabled : StepDownEnabled);
+            const bool active = enabled && option.activeSubControls.testFlag(button);
+            const QRect rect = style()->subControlRect(QStyle::CC_SpinBox, &option, button, this);
+            const QRectF background = QRectF(rect).adjusted(1, 1, -1, -1);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(active ? QColor("#3c4e6c") : QColor("#343842"));
+            painter.drawRoundedRect(background, 3, 3);
+
+            const QPointF center = background.center();
+            const qreal direction = up ? -1.0 : 1.0;
+            const QPointF arrow[] = {center + QPointF(-3.5, -1.5 * direction),
+                                     center + QPointF(0, 2 * direction),
+                                     center + QPointF(3.5, -1.5 * direction)};
+            painter.setPen(QPen(enabled ? QColor("#f1f3f7") : QColor("#838994"), 1.6,
+                                Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawPolyline(arrow, 3);
+        }
+    }
+};
 }
 
 AnnotationOptions::AnnotationOptions(QWidget *parent)
     : QFrame(parent),
       m_colors(new QButtonGroup(this)),
       m_sizeLabel(new QLabel(tr("字号"), this)),
-      m_size(new QSpinBox(this)),
-      m_stroke(new QSpinBox(this))
+      m_size(new AnnotationSpinBox(this)),
+      m_stroke(new AnnotationSpinBox(this))
 {
     setObjectName(QStringLiteral("annotationOptions"));
     setStyleSheet(QStringLiteral(R"(
@@ -30,6 +71,7 @@ AnnotationOptions::AnnotationOptions(QWidget *parent)
         QSpinBox { color: #eeeff2; background: #18191c; border: 1px solid #494b53;
                    border-radius: 5px; padding-left: 5px; }
         QSpinBox:focus { border-color: #8bb9ff; }
+        QSpinBox::up-button, QSpinBox::down-button { width: 22px; }
     )"));
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(5, 6, 5, 3);

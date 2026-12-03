@@ -63,11 +63,11 @@ void AnnotationLayer::addText(const QPointF &position, const QString &text, cons
     }
 }
 
-bool AnnotationLayer::beginEdit(const QPointF &position)
+bool AnnotationLayer::beginEdit(const QPointF &position, AnnotationTool tool)
 {
-    Handle handle = handleAt(position);
+    Handle handle = handleAt(position, tool);
     if (handle == Handle::None) {
-        m_selected = markAt(position);
+        m_selected = markAt(position, tool);
         if (m_selected < 0) {
             return false;
         }
@@ -165,9 +165,9 @@ void AnnotationLayer::setSelectedStyle(const AnnotationStyle &style)
     }
 }
 
-Qt::CursorShape AnnotationLayer::editCursor(const QPointF &position) const
+Qt::CursorShape AnnotationLayer::editCursor(const QPointF &position, AnnotationTool tool) const
 {
-    switch (handleAt(position)) {
+    switch (handleAt(position, tool)) {
     case Handle::TopLeft:
     case Handle::BottomRight: return Qt::SizeFDiagCursor;
     case Handle::TopRight:
@@ -175,7 +175,7 @@ Qt::CursorShape AnnotationLayer::editCursor(const QPointF &position) const
     case Handle::Start:
     case Handle::End: return Qt::SizeAllCursor;
     case Handle::None:
-    case Handle::Move: return markAt(position) >= 0 ? Qt::SizeAllCursor : Qt::ArrowCursor;
+    case Handle::Move: return markAt(position, tool) >= 0 ? Qt::SizeAllCursor : Qt::ArrowCursor;
     }
     return Qt::ArrowCursor;
 }
@@ -220,14 +220,20 @@ void AnnotationLayer::paintSelection(QPainter &painter) const
     }
     const Mark &mark = m_marks.at(m_selected);
     const QColor accent("#b6d2ff");
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
     if (!usesEndpoints(mark.tool)) {
-        painter.setPen(QPen(accent, ResizeHandles::frameWidth, Qt::DashLine));
+        painter.setPen(QPen(accent, 2, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(markBounds(mark));
     }
+    constexpr qreal radius = 5.5;
+    painter.setPen(QPen(accent, 2));
+    painter.setBrush(QColor("#273344"));
     for (const auto &handle : handles(mark)) {
-        ResizeHandles::paint(painter, handle.second, accent);
+        painter.drawEllipse(handle.second, radius, radius);
     }
+    painter.restore();
 }
 
 AnnotationLayer::Handles AnnotationLayer::handles(const Mark &mark) const
@@ -243,11 +249,11 @@ AnnotationLayer::Handles AnnotationLayer::handles(const Mark &mark) const
             {Handle::BottomLeft, box.bottomLeft()}, {Handle::BottomRight, box.bottomRight()}};
 }
 
-AnnotationLayer::Handle AnnotationLayer::handleAt(const QPointF &position) const
+AnnotationLayer::Handle AnnotationLayer::handleAt(const QPointF &position, AnnotationTool tool) const
 {
     Handle closest = Handle::None;
     qreal nearestDistance = ResizeHandles::hitRadius;
-    if (m_selected >= 0) {
+    if (m_selected >= 0 && (tool == AnnotationTool::None || tool == selectedTool())) {
         for (const auto &[handle, point] : handles(m_marks.at(m_selected))) {
             const qreal distance = QLineF(position, point).length();
             if (distance <= nearestDistance) {
@@ -259,10 +265,13 @@ AnnotationLayer::Handle AnnotationLayer::handleAt(const QPointF &position) const
     return closest;
 }
 
-qsizetype AnnotationLayer::markAt(const QPointF &position) const
+qsizetype AnnotationLayer::markAt(const QPointF &position, AnnotationTool tool) const
 {
     for (qsizetype index = m_marks.size(); index > 0; --index) {
         const Mark &mark = m_marks.at(index - 1);
+        if (tool != AnnotationTool::None && mark.tool != tool) {
+            continue;
+        }
         if (!markBounds(mark).adjusted(-hitMargin, -hitMargin, hitMargin, hitMargin).contains(position)) {
             continue;
         }
@@ -316,20 +325,31 @@ QPainterPath AnnotationLayer::markPath(const Mark &mark) const
         path.addEllipse(markBounds(mark));
         break;
     case AnnotationTool::Line:
-    case AnnotationTool::Arrow: {
         path.moveTo(mark.start);
         path.lineTo(mark.end);
-        const QLineF shaft(mark.start, mark.end);
-        const qreal length = shaft.length();
-        if (mark.tool == AnnotationTool::Arrow && length >= 2) {
-            const QPointF direction = (mark.end - mark.start) / length;
-            const qreal headLength = qMin(length * 0.55, qMax(12.0, mark.style.stroke * 3.0));
-            const QPointF base = mark.end - direction * headLength;
-            const QPointF wing = QPointF(-direction.y(), direction.x()) * (headLength * 0.55);
-            path.moveTo(base + wing);
-            path.lineTo(mark.end);
-            path.lineTo(base - wing);
+        break;
+    case AnnotationTool::Arrow: {
+        const qreal length = QLineF(mark.start, mark.end).length();
+        if (length < 2) {
+            break;
         }
+        const QPointF direction = (mark.end - mark.start) / length;
+        const QPointF normal(-direction.y(), direction.x());
+        const qreal headLength = qMin(length * 0.56, qMax(13.0, mark.style.stroke * 3.4));
+        const qreal headHalfWidth = qMin(headLength * 0.62, qMax(6.0, mark.style.stroke * 1.85));
+        const qreal shaftHalfWidth = qMin(headHalfWidth * 0.58, mark.style.stroke * 0.9);
+        const QPointF base = mark.end - direction * headLength;
+        const QPointF wing = normal * headHalfWidth;
+        const QPointF neck = normal * shaftHalfWidth;
+        const QPointF tail = neck * 0.3;
+        path.moveTo(mark.start + tail);
+        path.lineTo(base + neck);
+        path.lineTo(base + wing);
+        path.lineTo(mark.end);
+        path.lineTo(base - wing);
+        path.lineTo(base - neck);
+        path.lineTo(mark.start - tail);
+        path.closeSubpath();
         break;
     }
     case AnnotationTool::None:
@@ -342,8 +362,9 @@ void AnnotationLayer::paintMark(QPainter &painter, const Mark &mark) const
 {
     const QPainterPath path = markPath(mark);
     const QColor outline(15, 24, 37, 215);
-    if (mark.tool == AnnotationTool::Text) {
-        painter.strokePath(path, QPen(outline, 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (mark.tool == AnnotationTool::Text || mark.tool == AnnotationTool::Arrow) {
+        const qreal outlineWidth = mark.tool == AnnotationTool::Text ? 2.5 : 1.5;
+        painter.strokePath(path, QPen(outline, outlineWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.fillPath(path, mark.style.color);
         return;
     }

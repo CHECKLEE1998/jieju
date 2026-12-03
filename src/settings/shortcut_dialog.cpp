@@ -2,12 +2,15 @@
 #include "ui/app_theme.h"
 #include "global_capture_shortcut.h"
 #include "ui/window_chrome.h"
+#include "update/app_updater.h"
 
+#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QStackedLayout>
 #include <QVBoxLayout>
@@ -25,17 +28,17 @@ bool isCaptureShortcutAvailable(const QKeySequence &shortcut)
         && !QKeySequence::keyBindings(QKeySequence::Save).contains(shortcut);
 }
 
-ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut,
+ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater,
                                std::function<QString(const QKeySequence &)> saveShortcut, QWidget *parent)
-    : QDialog(parent), m_editor(new QKeySequenceEdit(shortcut, this)), m_error(new QLabel(this)),
+    : QDialog(parent, Qt::Popup | Qt::FramelessWindowHint),
+      m_editor(new QKeySequenceEdit(shortcut, this)), m_error(new QLabel(this)),
       m_messages(new QStackedLayout),
       m_saveShortcut(std::move(saveShortcut))
 {
     setWindowTitle(tr("设置"));
-    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    // 保持主窗口的原生激活状态，避免打开设置时亚克力背景闪变。
+    setAttribute(Qt::WA_ShowWithoutActivating);
     setMinimumWidth(365);
-    m_acrylic = enableWindowBackdrop(*this);
-    applyCustomWindowFrame(*this);
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(20, 18, 20, 18);
@@ -85,9 +88,69 @@ ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut,
     layout->addSpacing(4);
     layout->addWidget(actions);
 
+#ifdef Q_OS_WIN
+    layout->addSpacing(6);
+    auto *updateRow = new QHBoxLayout;
+    auto *updateTitle = new QLabel(tr("软件更新"), this);
+    updateTitle->setObjectName(QStringLiteral("settingsTitle"));
+    auto *updateAction = new QPushButton(this);
+    updateAction->setObjectName(QStringLiteral("updateAction"));
+    updateAction->setProperty("glassButton", true);
+    updateAction->setAutoDefault(false);
+    updateAction->setMinimumHeight(32);
+    updateRow->addWidget(updateTitle, 1);
+    updateRow->addWidget(updateAction);
+    layout->addLayout(updateRow);
+
+    auto *version = new QLabel(tr("当前版本 %1").arg(QCoreApplication::applicationVersion()), this);
+    version->setObjectName(QStringLiteral("settingsHint"));
+    layout->addWidget(version);
+    auto *updateMessage = new QLabel(this);
+    updateMessage->setObjectName(QStringLiteral("settingsHint"));
+    updateMessage->setWordWrap(true);
+    updateMessage->setMinimumHeight(messageHeight);
+    auto *updateProgress = new QProgressBar(this);
+    updateProgress->setObjectName(QStringLiteral("updateProgress"));
+    updateProgress->setAccessibleName(tr("更新下载进度"));
+    updateProgress->setAlignment(Qt::AlignCenter);
+    auto *updateStatus = new QStackedLayout;
+    updateStatus->addWidget(updateMessage);
+    updateStatus->addWidget(updateProgress);
+    layout->addLayout(updateStatus);
+
+    const auto refreshUpdate = [this, &updater, updateAction, updateStatus, updateMessage, updateProgress] {
+        using State = AppUpdater::State;
+        const bool ready = updater.state() == State::Ready;
+        const bool downloading = updater.state() == State::Downloading;
+        updateAction->setText(ready ? tr("安装更新") : tr("检查更新"));
+        updateAction->setEnabled(updater.state() != State::Checking && !downloading
+                                 && updater.state() != State::Installing);
+        updateMessage->setText(updater.status());
+        updateProgress->setFormat(updater.status() + QStringLiteral("  %p%"));
+        updateProgress->setValue(updater.progress());
+        updateStatus->setCurrentIndex(downloading ? 1 : 0);
+    };
+    connect(&updater, &AppUpdater::changed, this, refreshUpdate);
+    connect(updateAction, &QPushButton::clicked, this, [&updater] {
+        if (updater.state() == AppUpdater::State::Ready) {
+            updater.install();
+        } else {
+            updater.check();
+        }
+    });
+    refreshUpdate();
+#else
+    Q_UNUSED(updater);
+#endif
+
     connect(m_editor, &QKeySequenceEdit::keySequenceChanged, this, [this] { m_messages->setCurrentIndex(0); });
     connect(actions, &QDialogButtonBox::accepted, this, &ShortcutDialog::accept);
     connect(actions, &QDialogButtonBox::rejected, this, &QDialog::reject);
+
+    adjustSize();
+    m_acrylic = enableWindowBackdrop(*this);
+    applyCustomWindowFrame(*this);
+    m_editor->setFocus(Qt::OtherFocusReason);
 }
 
 void ShortcutDialog::recordShortcut(const QKeySequence &shortcut)

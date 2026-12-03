@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -75,7 +76,6 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMouseTracking(true);
 
-    m_toolbar->installEventFilter(this);
     m_toolHint->setObjectName(QStringLiteral("selectionToolHint"));
     m_toolHint->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_toolHint->setAlignment(Qt::AlignCenter);
@@ -88,7 +88,6 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     m_annotationButtons->setExclusive(false);
     const auto addAnnotation = [this](AnnotationTool tool, const QString &name, const QString &label) {
         auto *button = selectionButton(m_toolbar, name, annotationGlyph(tool), toolColor, label, label);
-        button->installEventFilter(this);
         button->setCheckable(true);
         m_annotationButtons->addButton(button, static_cast<int>(tool));
         m_toolbar->addButton(button);
@@ -101,6 +100,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     addAnnotation(AnnotationTool::Line, QStringLiteral("lineAnnotation"), tr("绘制线条"));
     addAnnotation(AnnotationTool::Arrow, QStringLiteral("arrowAnnotation"), tr("绘制箭头"))
         ->setToolTip(tr("绘制箭头（先点尾部，再点尖端）"));
+    m_toolbar->addSeparator();
     auto *extract = selectionButton(m_toolbar, QStringLiteral("extractSelectionText"), ToolGlyph::ExtractText,
                                     toolColor, tr("提取文字"), tr("提取文字"));
     auto *scroll = selectionButton(m_toolbar, QStringLiteral("scrollSelection"), ToolGlyph::ScrollCapture,
@@ -113,7 +113,6 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
                                 toolColor, tr("贴到桌面"), tr("贴到桌面（P）"));
     for (auto *button : {extract, scroll, pin, cancel, confirm}) {
         m_toolbar->addButton(button);
-        button->installEventFilter(this);
     }
     m_toolbar->adjustSize();
     m_toolbar->hide();
@@ -133,10 +132,10 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
         setAnnotationTool(clicked == m_annotationTool ? AnnotationTool::None : clicked);
         setFocus(Qt::OtherFocusReason);
     });
-    connect(extract, &QPushButton::clicked, this, &SelectionOverlay::extractText);
+    connect(extract, &QPushButton::clicked, this, &SelectionOverlay::recognizeSelection);
     connect(scroll, &QPushButton::clicked, this, &SelectionOverlay::startScrollCapture);
     connect(m_options, &AnnotationOptions::styleChanged, this, [this] {
-        if (m_annotationTool == AnnotationTool::None) {
+        if (m_annotations.selectedTool() != AnnotationTool::None) {
             m_annotations.setSelectedStyle(m_options->style());
         } else {
             m_toolStyles[size_t(m_annotationTool)] = m_options->style();
@@ -179,6 +178,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     windowHandle()->setScreen(screen);
     setGeometry(screen->geometry());
     setAnnotationTool(AnnotationTool::None);
+    qApp->installEventFilter(this);
 }
 
 void SelectionOverlay::clearSelection()
@@ -199,6 +199,25 @@ void SelectionOverlay::clearSelection()
 
 bool SelectionOverlay::eventFilter(QObject *object, QEvent *event)
 {
+    const auto type = event->type();
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick
+        || type == QEvent::MouseButtonRelease || type == QEvent::ContextMenu) {
+        const auto *widget = qobject_cast<QWidget *>(object);
+        if (widget && widget->window() == this) {
+            if (type == QEvent::ContextMenu) {
+                return static_cast<QContextMenuEvent *>(event)->reason() == QContextMenuEvent::Mouse;
+            }
+            if (static_cast<QMouseEvent *>(event)->button() == Qt::RightButton) {
+                event->accept();
+                // 等右键释放再撤下遮罩，避免后半段点击落到下方窗口。
+                if (type == QEvent::MouseButtonRelease) {
+                    cancelSelection();
+                }
+                return true;
+            }
+        }
+    }
+
     if (object == m_toolbar && (event->type() == QEvent::Hide || event->type() == QEvent::Leave)) {
         m_hoveredTool = nullptr;
         m_toolbar->clearHover();
@@ -206,7 +225,7 @@ bool SelectionOverlay::eventFilter(QObject *object, QEvent *event)
         if (event->type() == QEvent::Hide) {
             m_sizeEditor->hide();
         }
-    } else if (auto *button = qobject_cast<QPushButton *>(object)) {
+    } else if (auto *button = qobject_cast<QPushButton *>(object); button && button->parentWidget() == m_toolbar) {
         if (event->type() == QEvent::ToolTip) {
             return true;
         }
@@ -266,9 +285,7 @@ void SelectionOverlay::paintEvent(QPaintEvent *)
         painter.save();
         painter.setClipRect(selection);
         m_annotations.paint(painter);
-        if (m_annotationTool == AnnotationTool::None) {
-            m_annotations.paintSelection(painter);
-        }
+        m_annotations.paintSelection(painter);
         painter.restore();
         drawSelectionFrame(painter, selection);
     } else if (!hovered.isEmpty()) {
@@ -323,13 +340,13 @@ void SelectionOverlay::leaveEvent(QEvent *event)
 void SelectionOverlay::updateSelectionCursor()
 {
     auto shape = selectionCursor(m_selection, m_pointer);
-    if (m_selection.contains(m_pointer) && m_annotationTool == AnnotationTool::None) {
-        const auto annotationCursor = m_annotations.editCursor(m_pointer);
+    if (m_selection.contains(m_pointer)) {
+        const auto annotationCursor = m_annotations.editCursor(m_pointer, m_annotationTool);
         if (annotationCursor != Qt::ArrowCursor) {
             shape = annotationCursor;
+        } else if (shape == Qt::SizeAllCursor && m_annotationTool != AnnotationTool::None) {
+            shape = m_annotationTool == AnnotationTool::Text ? Qt::IBeamCursor : Qt::CrossCursor;
         }
-    } else if (shape == Qt::SizeAllCursor) {
-        shape = m_annotationTool == AnnotationTool::Text ? Qt::IBeamCursor : Qt::CrossCursor;
     }
     if (shape != cursor().shape()) {
         setCursor(shape);
@@ -393,9 +410,7 @@ void SelectionOverlay::mousePressEvent(QMouseEvent *event)
     if (m_finished) {
         return;
     }
-    if (event->button() == Qt::RightButton) {
-        cancelSelection();
-    } else if (event->button() == Qt::LeftButton) {
+    if (event->button() == Qt::LeftButton) {
         if (m_recognition->isVisible()) {
             return;
         }
@@ -406,15 +421,19 @@ void SelectionOverlay::mousePressEvent(QMouseEvent *event)
             finishAnnotation(event);
             return;
         }
-        if (m_annotationTool == AnnotationTool::None && m_selection.contains(m_pointer)
-            && m_annotations.beginEdit(m_pointer)) {
+        const bool hadSelection = m_annotations.selectedTool() != AnnotationTool::None;
+        if (m_selection.contains(m_pointer) && m_annotations.beginEdit(m_pointer, m_annotationTool)) {
             updateAnnotationOptions();
+            updateSelectionCursor();
             updateColorBubble();
             update();
             return;
         }
         if (m_annotationTool != AnnotationTool::None
             && selectionCursor(m_selection, m_pointer) == Qt::SizeAllCursor) {
+            if (hadSelection) {
+                updateAnnotationOptions();
+            }
             if (m_annotationTool == AnnotationTool::Text) {
                 startText(m_pointer);
             } else {
@@ -660,8 +679,9 @@ void SelectionOverlay::finishAnnotation(const QMouseEvent *event)
 
 void SelectionOverlay::updateAnnotationOptions()
 {
-    if (m_annotationTool == AnnotationTool::None) {
-        m_options->showStyle(m_annotations.selectedTool(), m_annotations.selectedStyle());
+    const auto selected = m_annotations.selectedTool();
+    if (selected != AnnotationTool::None) {
+        m_options->showStyle(selected, m_annotations.selectedStyle());
     } else {
         m_options->showStyle(m_annotationTool, m_toolStyles[size_t(m_annotationTool)]);
     }
@@ -673,7 +693,7 @@ void SelectionOverlay::updateAnnotationOptions()
 
 void SelectionOverlay::removeAnnotation()
 {
-    if (m_finished || m_dragging || m_annotationTool != AnnotationTool::None || !m_annotations.removeSelected()) {
+    if (m_finished || m_dragging || !m_annotations.removeSelected()) {
         return;
     }
     updateAnnotationOptions();
@@ -707,7 +727,7 @@ void SelectionOverlay::commitText()
     update();
 }
 
-void SelectionOverlay::extractText()
+void SelectionOverlay::recognizeSelection()
 {
     commitText();
     m_annotations.cancelDrawing();

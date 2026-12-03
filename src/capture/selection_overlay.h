@@ -61,7 +61,7 @@ private:
     void removeAnnotation();
     void startText(const QPointF &position);
     void commitText();
-    void extractText();
+    void recognizeSelection();
     void startScrollCapture();
     QRectF hoveredWindow() const;
     QRectF draggedSelection() const;
