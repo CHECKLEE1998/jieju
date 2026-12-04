@@ -1,190 +1,166 @@
 #include "history_panel.h"
+#include "history_group_tabs.h"
+#include "history_list.h"
 #include "capture_history.h"
+#include "ui/motion.h"
 #include "ui/tool_icons.h"
 
-#include <QCursor>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QEnterEvent>
+#include <QFocusEvent>
+#include <QHideEvent>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListView>
 #include <QMessageBox>
-#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPersistentModelIndex>
 #include <QPushButton>
-#include <QScrollBar>
-#include <QShortcut>
+#include <QScopedValueRollback>
+#include <QScreen>
 #include <QSignalBlocker>
 #include <QStackedLayout>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
-#include <functional>
 
 namespace {
-constexpr auto historyScrollStyle = R"(
-    QScrollBar:vertical { background: transparent; border: none; width: 11px; margin: 4px 0; }
-    QScrollBar::handle:vertical { background: palette(mid); border-radius: 4px;
-        min-height: 26px; margin: 0 1px; }
-    QScrollBar::handle:vertical:hover { background: palette(link); }
-    QScrollBar::handle:vertical:pressed { background: palette(link); }
-    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-        height: 0; background: transparent; border: none; }
-    QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical { width: 0; height: 0; }
-    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-)";
+void setupHistoryIcon(QPushButton &button, ToolGlyph glyph, const QString &name)
+{
+    button.setProperty("historyHeaderAction", true);
+    button.setFixedSize(34, 34);
+    button.setAccessibleName(name);
+    button.setCursor(Qt::PointingHandCursor);
+    setThemedToolIcon(button, glyph);
+}
 
-class HistoryList final : public QListView
+class HistoryHelpButton final : public QPushButton
 {
 public:
-    HistoryList(QWidget *parent, const std::function<void(const QModelIndex &)> &remove,
-                const std::function<void(const QModelIndex &)> &pin)
-        : QListView(parent), m_actions(new QWidget(viewport()))
+    explicit HistoryHelpButton(QWidget *parent)
+        : QPushButton(parent), m_popup(new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint
+                                                       | Qt::WindowTransparentForInput))
     {
-        setObjectName(QStringLiteral("historyList"));
-        setAccessibleName(HistoryPanel::tr("截图历史"));
-        setAccessibleDescription(HistoryPanel::tr("按住 Alt 点击切换选中状态，拖动可以框选。单选时按 P 贴图，按 Delete 删除。"));
-        setIconSize(QSize(48, 36));
-        setUniformItemSizes(true);
-        setMouseTracking(true);
-        setEditTriggers(QAbstractItemView::NoEditTriggers);
-        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        verticalScrollBar()->setStyleSheet(QString::fromUtf8(historyScrollStyle));
-        setSelectionMode(QAbstractItemView::ExtendedSelection);
-        setSelectionRectVisible(true);
+        setObjectName(QStringLiteral("historyHelp"));
+        setupHistoryIcon(*this, ToolGlyph::Help, HistoryPanel::tr("截图历史操作说明"));
+        setFocusPolicy(Qt::TabFocus);
 
-        auto *actions = new QHBoxLayout(m_actions);
-        actions->setContentsMargins(0, 0, 0, 0);
-        actions->setSpacing(2);
-        auto *pinButton = makeAction(ToolGlyph::Pin, QStringLiteral("pinHistoryEntry"), HistoryPanel::tr("贴到桌面"));
-        auto *deleteButton = makeAction(ToolGlyph::Remove, QStringLiteral("deleteHistoryEntry"), HistoryPanel::tr("删除截图"));
-        actions->addWidget(pinButton);
-        actions->addWidget(deleteButton);
-        m_actions->adjustSize();
-        m_actions->hide();
-        connect(pinButton, &QToolButton::clicked, this, [this, pin] { pin(m_hovered); });
-        connect(deleteButton, &QToolButton::clicked, this, [this, remove] {
-            const QModelIndex target = m_hovered;
-            showActionsFor({});
-            remove(target);
-        });
-        connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { showActionsFor({}); });
-
-        auto *shortcut = new QShortcut(QKeySequence(Qt::Key_Delete), this,
-                                       [this, remove] { remove(singleSelectedIndex()); });
-        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
-        shortcut->setAutoRepeat(false);
-        auto *pinShortcut = new QShortcut(QKeySequence(Qt::Key_P), this,
-                                          [this, pin] { pin(singleSelectedIndex()); });
-        pinShortcut->setContext(Qt::WidgetWithChildrenShortcut);
-        pinShortcut->setAutoRepeat(false);
-    }
-
-    bool viewportEvent(QEvent *event) override
-    {
-        const auto type = event->type();
-        if (type == QEvent::Leave && !viewport()->rect().contains(viewport()->mapFromGlobal(QCursor::pos()))) {
-            showActionsFor({});
-        } else if (type == QEvent::Resize) {
-            showActionsFor(m_hovered);
-        } else if ((type == QEvent::UngrabMouse || type == QEvent::Hide) && state() == DragSelectingState) {
-            const QPoint outside(-1, -1);
-            QMouseEvent release(QEvent::MouseButtonRelease, outside, viewport()->mapToGlobal(outside),
-                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-            mouseReleaseEvent(&release);
-        } else if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease
-                   || type == QEvent::MouseButtonDblClick || type == QEvent::MouseMove) {
-            auto *mouse = static_cast<QMouseEvent *>(event);
-            if ((mouse->button() == Qt::LeftButton || mouse->buttons().testFlag(Qt::LeftButton))
-                && mouse->modifiers().testFlag(Qt::AltModifier)) {
-                // Alt 复用 Qt 的 Ctrl 多选。双击中的第二次按下也需要切换选中状态。
-                const auto translatedType = type == QEvent::MouseButtonDblClick ? QEvent::MouseButtonPress : type;
-                const auto modifiers = (mouse->modifiers() & ~Qt::AltModifier) | Qt::ControlModifier;
-                QMouseEvent translated(translatedType, mouse->position(), mouse->scenePosition(),
-                                       mouse->globalPosition(), mouse->button(), mouse->buttons(), modifiers,
-                                       mouse->source(), mouse->pointingDevice());
-                translated.setTimestamp(mouse->timestamp());
-                const bool handled = QListView::viewportEvent(&translated);
-                event->setAccepted(translated.isAccepted());
-                return handled;
-            }
+        m_popup->setObjectName(QStringLiteral("historyHelpPopup"));
+        m_popup->setAttribute(Qt::WA_TranslucentBackground);
+        m_popup->setAttribute(Qt::WA_ShowWithoutActivating);
+        auto *popupLayout = new QVBoxLayout(m_popup);
+        popupLayout->setContentsMargins(0, 0, 0, 0);
+        auto *surface = new QFrame(m_popup);
+        surface->setObjectName(QStringLiteral("historyHelpBubble"));
+        auto *layout = new QVBoxLayout(surface);
+        layout->setContentsMargins(14, 12, 14, 12);
+        layout->setSpacing(7);
+        auto *heading = new QLabel(HistoryPanel::tr("截图历史操作"), surface);
+        heading->setObjectName(QStringLiteral("historyHelpTitle"));
+        layout->addWidget(heading);
+        const QString selection = HistoryPanel::tr("按住 Alt 点击，或拖动框选多张。");
+        const QString entries = HistoryPanel::tr("拖动截图左侧手柄可以排序。拖到分组标签可移动截图。");
+        const QString groups = HistoryPanel::tr("拖动分组标签可以排序，双击名称可重命名，点击标签右侧的叉可删除分组。");
+        for (const auto &text : {selection, entries, groups}) {
+            auto *label = new QLabel(text, surface);
+            label->setObjectName(QStringLiteral("historyHelpText"));
+            label->setTextFormat(Qt::PlainText);
+            label->setWordWrap(true);
+            layout->addWidget(label);
         }
-        return QListView::viewportEvent(event);
-    }
-
-    void resetHover()
-    {
-        showActionsFor({});
+        setAccessibleDescription(selection + u'\n' + entries + u'\n' + groups);
+        popupLayout->addWidget(surface);
     }
 
 protected:
-    void mouseMoveEvent(QMouseEvent *event) override
+    void enterEvent(QEnterEvent *event) override
     {
-        const auto position = event->position().toPoint();
-        const bool dragging = event->buttons().testFlag(Qt::LeftButton);
-        const int margin = autoScrollMargin();
-        const bool atScrollEdge = dragging && hasAutoScroll()
-            && (position.y() < margin || position.y() >= viewport()->height() - margin);
-        if (atScrollEdge && !m_atScrollEdge) {
-            // 提前启动 Qt 的滚动，避免当前行跳动后停在边缘的鼠标无法继续触发滚动。
-            startAutoScroll();
-        } else if (!atScrollEdge && m_atScrollEdge) {
-            stopAutoScroll();
-        }
-        m_atScrollEdge = atScrollEdge;
-        QListView::mouseMoveEvent(event);
-        showActionsFor(dragging ? QModelIndex{} : indexAt(position));
+        QPushButton::enterEvent(event);
+        showHelp();
     }
 
-    void mouseReleaseEvent(QMouseEvent *event) override
+    void leaveEvent(QEvent *event) override
     {
-        QListView::mouseReleaseEvent(event);
-        stopAutoScroll();
-        m_atScrollEdge = false;
+        QPushButton::leaveEvent(event);
+        m_popup->hide();
+    }
+
+    void focusInEvent(QFocusEvent *event) override
+    {
+        QPushButton::focusInEvent(event);
+        if (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason) {
+            showHelp();
+        }
+    }
+
+    void focusOutEvent(QFocusEvent *event) override
+    {
+        QPushButton::focusOutEvent(event);
+        m_popup->hide();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        m_popup->hide();
+        QPushButton::hideEvent(event);
     }
 
 private:
-    QModelIndex singleSelectedIndex() const
+    void showHelp()
     {
-        const auto selected = selectionModel()->selectedRows();
-        return selected.size() == 1 ? selected.first() : QModelIndex{};
-    }
-
-    QToolButton *makeAction(ToolGlyph glyph, const QString &name, const QString &label)
-    {
-        auto *button = new QToolButton(m_actions);
-        button->setObjectName(name);
-        button->setProperty("historyAction", true);
-        setThemedToolIcon(*button, glyph, 17);
-        button->setAccessibleName(label);
-        button->setToolTip(label);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFocusPolicy(Qt::NoFocus);
-        button->setFixedSize(29, 29);
-        return button;
-    }
-
-    void showActionsFor(const QModelIndex &index)
-    {
-        m_hovered = index;
-        if (!index.isValid()) {
-            m_actions->hide();
+        if (!screen()) {
             return;
         }
-        const QRect row = visualRect(index);
-        if (row.isEmpty()) {
-            m_actions->hide();
-            return;
-        }
-        m_actions->move(row.right() - m_actions->width() - 3, row.center().y() - m_actions->height() / 2);
-        m_actions->show();
-        m_actions->raise();
+        constexpr int gap = 6;
+        const QRect area = screen()->availableGeometry();
+        m_popup->setFixedWidth(qMax(1, qMin(340, area.width() - 2 * gap)));
+        m_popup->adjustSize();
+        const QPoint below = mapToGlobal(QPoint(0, height() + gap));
+        const int maxX = qMax(area.left(), area.right() - m_popup->width() + 1);
+        const int maxY = qMax(area.top(), area.bottom() - m_popup->height() + 1);
+        const int above = mapToGlobal(QPoint(0, -m_popup->height() - gap)).y();
+        const int preferred = below.y() > maxY && above >= area.top() ? above : below.y();
+        m_popup->move(qBound(area.left(), below.x(), maxX), qBound(area.top(), preferred, maxY));
+        m_popup->show();
     }
 
-    QWidget *m_actions;
-    QPersistentModelIndex m_hovered;
-    bool m_atScrollEdge = false;
+    QFrame *m_popup;
 };
+
+class HistoryCard final : public QFrame
+{
+public:
+    HistoryCard(HistoryGroupTabs &tabs, QWidget *parent) : QFrame(parent), m_tabs(tabs)
+    {
+        connect(&m_tabs, &QTabBar::currentChanged, this, [this] { update(); });
+        connect(&m_tabs, &HistoryGroupTabs::tabGeometryChanged, this, [this] { update(); });
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath outline;
+        outline.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+        painter.fillPath(outline, palette().base());
+        const QRect tab = m_tabs.pageConnectorRect();
+        if (!tab.isEmpty()) {
+            const int left = mapFromGlobal(m_tabs.mapToGlobal(tab.topLeft())).x();
+            painter.setClipRegion(QRegion(rect()).subtracted(QRect(left + 1, 0, qMax(0, tab.width() - 4), 2)));
+        }
+        painter.setPen(palette().mid().color());
+        painter.drawPath(outline);
+    }
+
+private:
+    HistoryGroupTabs &m_tabs;
+};
+
 }
 
 HistoryPanel::HistoryPanel(CaptureHistory &history, QWidget *parent)
@@ -192,8 +168,8 @@ HistoryPanel::HistoryPanel(CaptureHistory &history, QWidget *parent)
       m_view(new HistoryList(this, [this](const QModelIndex &index) { removeEntry(index); },
                              [this](const QModelIndex &index) { pinEntry(index); })),
       m_clear(new QPushButton(tr("清空"), this)),
-      m_selectionHint(new QLabel(tr("按住 Alt 点击，或拖动框选多张。"), this)),
-      m_entries(new QStackedLayout)
+      m_entries(new QStackedLayout),
+      m_tabs(new HistoryGroupTabs(this))
 {
     setObjectName(QStringLiteral("historyPanel"));
     setMinimumWidth(290);
@@ -202,37 +178,86 @@ HistoryPanel::HistoryPanel(CaptureHistory &history, QWidget *parent)
     layout->setSpacing(8);
 
     auto *header = new QHBoxLayout;
-    auto *headings = new QVBoxLayout;
-    headings->setContentsMargins(4, 0, 0, 0);
-    headings->setSpacing(1);
+    header->setContentsMargins(4, 0, 0, 0);
+    header->setSpacing(4);
     auto *title = new QLabel(tr("截图历史"), this);
     title->setObjectName(QStringLiteral("historyTitle"));
-    title->setMinimumHeight(26);
-    headings->addWidget(title);
-    m_selectionHint->setObjectName(QStringLiteral("historySelectionHint"));
-    m_selectionHint->setWordWrap(true);
-    headings->addWidget(m_selectionHint);
-    header->addLayout(headings, 1);
+    header->addWidget(title, 0, Qt::AlignVCenter);
+    auto *help = new HistoryHelpButton(this);
+    header->addWidget(help, 0, Qt::AlignVCenter);
+    header->addStretch(1);
     m_clear->setObjectName(QStringLiteral("clearHistory"));
     m_clear->setCursor(Qt::PointingHandCursor);
-    header->addWidget(m_clear, 0, Qt::AlignTop);
+    header->addWidget(m_clear);
     layout->addLayout(header);
 
+    auto *groups = new QHBoxLayout;
+    groups->setContentsMargins(8, 0, 6, 0);
+    groups->setSpacing(4);
+    m_tabs->setObjectName(QStringLiteral("historyGroups"));
+    m_tabs->setAccessibleName(tr("截图分组"));
+    m_tabs->setDrawBase(false);
+    m_tabs->setExpanding(false);
+    m_tabs->setElideMode(Qt::ElideRight);
+    m_tabs->setUsesScrollButtons(true);
+    m_tabs->setAcceptDrops(true);
+    auto *add = new QPushButton(this);
+    add->setObjectName(QStringLiteral("addHistoryGroup"));
+    setupHistoryIcon(*add, ToolGlyph::Add, tr("新建分组"));
+    add->setToolTip(add->accessibleName());
+    groups->addWidget(m_tabs, 1);
+    groups->addWidget(add);
+
+    auto *card = new HistoryCard(*m_tabs, this);
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(3, 3, 3, 3);
+    cardLayout->setSpacing(0);
     m_view->setModel(&m_history);
     m_entries->addWidget(m_view);
-    auto *empty = new QLabel(tr("暂无截图记录"), this);
+    auto *empty = new QLabel(tr("暂无截图记录"), card);
     empty->setObjectName(QStringLiteral("historyEmpty"));
     empty->setAlignment(Qt::AlignCenter);
     empty->setWordWrap(true);
     m_entries->addWidget(empty);
-    layout->addLayout(m_entries, 1);
+    cardLayout->addLayout(m_entries, 1);
 
+    auto *cards = new QVBoxLayout;
+    cards->setSpacing(0);
+    cards->addLayout(groups);
+    cards->addWidget(card, 1);
+    layout->addLayout(cards, 1);
+
+    auto *historyList = static_cast<HistoryList *>(m_view);
+    connect(historyList, &HistoryList::previewRequested, this, &HistoryPanel::previewRequested);
+    m_tabs->setEntryDragSource(m_view);
+    connect(m_tabs, &HistoryGroupTabs::groupMoved, this, &HistoryPanel::moveGroup);
+    connect(m_tabs, &HistoryGroupTabs::groupRenameRequested, this, &HistoryPanel::renameGroup);
+    connect(m_tabs, &HistoryGroupTabs::groupDeleteRequested, this, &HistoryPanel::removeGroup);
+    connect(m_tabs, &HistoryGroupTabs::entryDropped, this, [this, historyList](const QString &group) {
+        const auto entry = historyList->draggedEntry();
+        if (entry.isValid() && m_history.group(entry) != group) {
+            moveEntry(entry, group, {});
+        }
+    });
+    historyList->reorder = [this, historyList](const QModelIndex &before) {
+        const auto entry = historyList->draggedEntry();
+        if (showingAll()) {
+            if (entry.isValid() && !m_history.reorderEntry(entry, before)) {
+                emit actionFailed(tr("无法调整这张截图的顺序。"));
+            }
+        } else {
+            moveEntry(entry, activeGroup(), before);
+        }
+    };
+    connect(add, &QPushButton::clicked, this, &HistoryPanel::addGroup);
+    connect(m_tabs, &QTabBar::currentChanged, this, &HistoryPanel::changeFilter);
     connect(m_clear, &QPushButton::clicked, this, &HistoryPanel::clearHistory);
-    connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged,
-            this, &HistoryPanel::refreshSelection);
-    connect(&m_history, &QAbstractItemModel::rowsInserted, this, &HistoryPanel::refreshEmptyState);
-    connect(&m_history, &QAbstractItemModel::rowsRemoved, this, &HistoryPanel::refreshEmptyState);
-    refreshEmptyState();
+    connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, &HistoryPanel::refreshSelection);
+    connect(&m_history, &CaptureHistory::groupsChanged, this, &HistoryPanel::refreshGroups);
+    connect(&m_history, &QAbstractItemModel::rowsInserted, this, &HistoryPanel::refreshEntries);
+    connect(&m_history, &QAbstractItemModel::rowsRemoved, this, &HistoryPanel::refreshEntries);
+    connect(&m_history, &CaptureHistory::entryPlacementChanged, this, &HistoryPanel::refreshEntries);
+    refreshGroups();
 }
 
 QListView *HistoryPanel::view() const
@@ -249,23 +274,190 @@ QModelIndexList HistoryPanel::selectedEntries() const
     return entries;
 }
 
-void HistoryPanel::refreshEmptyState()
+QString HistoryPanel::activeGroup() const
 {
-    const bool hasEntries = m_history.rowCount() > 0;
-    m_entries->setCurrentIndex(hasEntries ? 0 : 1);
-    m_clear->setVisible(hasEntries);
-    m_selectionHint->setVisible(m_history.rowCount() >= 2);
+    return m_tabs->tabData(m_tabs->currentIndex()).toString();
+}
+
+bool HistoryPanel::showingAll() const
+{
+    return m_tabs->currentIndex() == HistoryGroupTabs::allTab;
+}
+
+void HistoryPanel::refreshGroups(const QString &previousGroup, const QString &replacement)
+{
+    const int previousTab = m_tabs->currentIndex();
+    const QString active = activeGroup();
+    const QString wanted = active == previousGroup ? replacement : active;
+    int current = previousTab == HistoryGroupTabs::ungroupedTab ? HistoryGroupTabs::ungroupedTab : HistoryGroupTabs::allTab;
+    {
+        const QSignalBlocker blocking(m_tabs);
+        while (m_tabs->count() > 0) {
+            m_tabs->removeTab(m_tabs->count() - 1);
+        }
+        const auto allLabel = CaptureHistory::allGroupsLabel();
+        m_tabs->addTab(allLabel);
+        m_tabs->addTab(CaptureHistory::defaultGroupLabel());
+        m_tabs->setTabData(HistoryGroupTabs::ungroupedTab, QString());
+        for (const auto &name : m_history.groups()) {
+            const QString label = name == allLabel ? tr("%1（分组）").arg(name) : name;
+            const int tab = m_tabs->addGroupTab(name, label);
+            if (name == wanted) {
+                current = tab;
+            }
+        }
+        m_tabs->setCurrentIndex(current);
+    }
+    m_entries->parentWidget()->update();
+    if (previousTab >= HistoryGroupTabs::firstGroupTab && current == HistoryGroupTabs::allTab) {
+        changeFilter();
+    } else {
+        refreshEntries();
+    }
+}
+
+void HistoryPanel::refreshEntries()
+{
+    if (m_deleting) {
+        return;
+    }
+
+    m_visibleRows.clear();
+    const bool all = showingAll();
+    const QString group = activeGroup();
+    for (int row = 0; row < m_history.rowCount(); ++row) {
+        const bool show = all || m_history.group(m_history.index(row, 0)) == group;
+        if (show) {
+            m_visibleRows.append(row);
+        }
+        if (m_view->isRowHidden(row) == show) {
+            m_view->setRowHidden(row, !show);
+        }
+    }
+
+    auto *selection = m_view->selectionModel();
+    bool changed = false;
+    {
+        const QSignalBlocker blocking(selection);
+        for (const auto &entry : selection->selectedRows()) {
+            if (m_view->isRowHidden(entry.row())) {
+                selection->select(entry, QItemSelectionModel::Deselect);
+                changed = true;
+            }
+        }
+    }
+    m_entries->setCurrentIndex(m_visibleRows.isEmpty() ? 1 : 0);
+    m_clear->setVisible(!m_visibleRows.isEmpty());
+    m_clear->setToolTip(all ? tr("清空全部截图") : tr("清空当前分组"));
     static_cast<HistoryList *>(m_view)->resetHover();
-    emit stitchAvailabilityChanged(m_view->selectionModel()->selectedRows().size() >= 2);
+    if (changed) {
+        refreshSelection();
+    }
+}
+
+void HistoryPanel::changeFilter()
+{
+    auto *selection = m_view->selectionModel();
+    {
+        const QSignalBlocker blocking(selection);
+        selection->clear();
+    }
+    refreshEntries();
+    m_view->scrollToTop();
+    UiMotion::reveal(*m_entries->currentWidget());
+    refreshSelection();
+    emit previewRequested({});
+}
+
+void HistoryPanel::addGroup()
+{
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("newHistoryGroupDialog"));
+    dialog.setWindowTitle(tr("新建分组"));
+    dialog.setMinimumWidth(330);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(20, 18, 20, 18);
+    layout->setSpacing(10);
+    auto *name = new QLineEdit(&dialog);
+    name->setObjectName(QStringLiteral("newHistoryGroupName"));
+    name->setMinimumHeight(40);
+    name->setAccessibleName(tr("分组名称"));
+    auto *label = new QLabel(tr("分组名称"), &dialog);
+    label->setObjectName(QStringLiteral("newHistoryGroupLabel"));
+    label->setBuddy(name);
+    layout->addWidget(label);
+    layout->addWidget(name);
+
+    auto *error = new QLabel(&dialog);
+    error->setObjectName(QStringLiteral("newHistoryGroupError"));
+    error->setWordWrap(true);
+    error->hide();
+    layout->addWidget(error);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto *create = buttons->addButton(tr("创建"), QDialogButtonBox::AcceptRole);
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+    create->setDefault(true);
+    create->setEnabled(false);
+    layout->addWidget(buttons);
+    connect(name, &QLineEdit::textChanged, &dialog, [create, error](const QString &value) {
+        create->setEnabled(!value.trimmed().isEmpty());
+        error->hide();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [this, &dialog, name, error] {
+        if (m_history.createGroup(name->text())) {
+            dialog.accept();
+            return;
+        }
+        error->setText(tr("无法创建分组。请检查名称是否重复或重试。"));
+        error->show();
+        name->setFocus();
+        name->selectAll();
+    });
+    name->setFocus();
+    dialog.exec();
+}
+
+void HistoryPanel::renameGroup(const QString &name, const QString &replacement)
+{
+    if (!m_history.renameGroup(name, replacement)) {
+        emit actionFailed(tr("无法重命名分组。请使用一个不同的名称。"));
+    }
+}
+
+void HistoryPanel::removeGroup(const QString &name)
+{
+    QMessageBox dialog(QMessageBox::Question, tr("删除分组"),
+                       tr("删除「%1」分组？其中的截图会移回「%2」。")
+                           .arg(name, CaptureHistory::defaultGroupLabel()),
+                       QMessageBox::NoButton, this);
+    auto *remove = dialog.addButton(tr("删除分组"), QMessageBox::DestructiveRole);
+    remove->setObjectName(QStringLiteral("deleteHistoryGroup"));
+    auto *cancel = dialog.addButton(tr("取消"), QMessageBox::RejectRole);
+    dialog.setDefaultButton(cancel);
+    dialog.exec();
+    if (dialog.clickedButton() == remove && !m_history.removeGroup(name)) {
+        emit actionFailed(tr("无法删除分组。"));
+    }
+}
+
+void HistoryPanel::moveGroup(const QString &name, qsizetype destination)
+{
+    if (!m_history.moveGroup(name, destination)) {
+        emit actionFailed(tr("无法调整分组顺序。"));
+    }
+}
+
+void HistoryPanel::moveEntry(const QModelIndex &entry, const QString &group, const QModelIndex &before)
+{
+    if (entry.isValid() && entry != before && !m_history.moveEntry(entry, group, before)) {
+        emit actionFailed(tr("无法移动这张截图。"));
+    }
 }
 
 void HistoryPanel::refreshSelection()
 {
-    const auto entries = selectedEntries();
-    emit stitchAvailabilityChanged(entries.size() >= 2);
-    const auto current = m_view->currentIndex();
-    const auto preview = entries.contains(current) ? current : entries.value(0);
-    emit currentEntryChanged(preview);
+    emit multiSelectionChanged(m_view->selectionModel()->selectedRows().size() >= 2);
 }
 
 void HistoryPanel::removeEntry(const QModelIndex &index)
@@ -282,7 +474,11 @@ void HistoryPanel::removeEntry(const QModelIndex &index)
         const QSignalBlocker block(m_view->selectionModel());
         removed = m_history.removeRow(row);
         if (removed && replaceSelection) {
-            m_view->setCurrentIndex(m_history.index(qMin(row, m_history.rowCount() - 1), 0));
+            if (!m_visibleRows.isEmpty()) {
+                const auto next = std::lower_bound(m_visibleRows.cbegin(), m_visibleRows.cend(), row);
+                const int nextRow = next == m_visibleRows.cend() ? m_visibleRows.last() : *next;
+                m_view->setCurrentIndex(m_history.index(nextRow, 0));
+            }
         }
     }
     if (!removed) {
@@ -294,32 +490,64 @@ void HistoryPanel::removeEntry(const QModelIndex &index)
 
 void HistoryPanel::clearHistory()
 {
-    const int count = m_history.rowCount();
-    if (count == 0) {
+    QModelIndexList entries;
+    entries.reserve(m_visibleRows.size());
+    for (const int row : m_visibleRows) {
+        entries.append(m_history.index(row, 0));
+    }
+    deleteEntries(entries, true);
+}
+
+void HistoryPanel::deleteSelectedEntries()
+{
+    const auto entries = selectedEntries();
+    if (entries.size() >= 2) {
+        deleteEntries(entries, false);
+    }
+}
+
+void HistoryPanel::deleteEntries(const QModelIndexList &entries, bool clearVisible)
+{
+    if (entries.isEmpty()) {
         return;
     }
 
-    QMessageBox dialog(QMessageBox::Warning, tr("清空截图历史"),
-                       tr("删除历史中的 %1 张截图？此操作无法撤销。").arg(count),
-                       QMessageBox::NoButton, this);
-    auto *clear = new QPushButton(tr("清空"));
-    clear->setObjectName(QStringLiteral("confirmClearHistory"));
-    dialog.addButton(clear, QMessageBox::DestructiveRole);
+    QList<QPersistentModelIndex> pending;
+    pending.reserve(entries.size());
+    for (const auto &entry : entries) {
+        pending.append(entry);
+    }
+
+    const bool clearAll = clearVisible && showingAll();
+    const QString title = clearVisible ? (clearAll ? tr("清空截图历史") : tr("清空当前分组"))
+                                       : tr("批量删除截图");
+    const QString message = clearVisible ? (clearAll ? tr("删除历史中的全部 %1 张截图？此操作无法撤销。")
+                                                    : tr("删除当前分组的 %1 张截图？此操作无法撤销。"))
+                                         : tr("删除选中的 %1 张截图？此操作无法撤销。");
+    QMessageBox dialog(QMessageBox::Warning, title, message.arg(pending.size()), QMessageBox::NoButton, this);
+    auto *confirm = dialog.addButton(clearVisible ? tr("清空") : tr("删除"), QMessageBox::DestructiveRole);
+    confirm->setObjectName(clearVisible ? QStringLiteral("confirmClearHistory") : QStringLiteral("confirmBatchDeleteHistory"));
     auto *cancel = dialog.addButton(tr("取消"), QMessageBox::RejectRole);
     dialog.setDefaultButton(cancel);
     dialog.exec();
-    if (dialog.clickedButton() != clear) {
+    if (dialog.clickedButton() != confirm) {
         return;
     }
 
+    int failures = 0;
     {
+        const QScopedValueRollback deleting(m_deleting, true);
         const QSignalBlocker block(m_view->selectionModel());
-        m_history.removeRows(0, m_history.rowCount());
-        m_view->setCurrentIndex(m_history.index(0, 0));
+        for (auto entry = pending.crbegin(); entry != pending.crend(); ++entry) {
+            if (entry->isValid() && !m_history.removeRow(entry->row())) {
+                ++failures;
+            }
+        }
     }
+    refreshEntries();
     refreshSelection();
-    if (m_history.rowCount() > 0) {
-        emit actionFailed(tr("有 %1 张截图未能删除。").arg(m_history.rowCount()));
+    if (failures > 0) {
+        emit actionFailed(tr("有 %1 张截图未能删除。").arg(failures));
     }
 }
 

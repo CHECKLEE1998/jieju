@@ -52,7 +52,7 @@ void DesktopCapture::selectRegion()
         connect(overlay.get(), &SelectionOverlay::selectionReady, this, [this, selected = overlay.get()] {
             for (const auto &other : m_overlays) {
                 if (other.get() != selected) {
-                    other->clearSelection();
+                    other->clearSelection(true);
                 }
             }
         });
@@ -65,6 +65,12 @@ void DesktopCapture::selectRegion()
             if (!m_overlays.empty()) {
                 m_overlays.clear();
                 emit captured(crop);
+            }
+        }, Qt::QueuedConnection);
+        connect(overlay.get(), &SelectionOverlay::capturedAndContinue, this, [this](const QImage &crop) {
+            if (!m_overlays.empty()) {
+                m_overlays.clear();
+                emit capturedAndContinue(crop);
             }
         }, Qt::QueuedConnection);
         connect(overlay.get(), &SelectionOverlay::savedToDirectory, this, [this](const QString &path) {

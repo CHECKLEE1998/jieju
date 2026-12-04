@@ -38,6 +38,12 @@ QString ScreenshotDirectory::configured()
     return absoluteDirectory(settings.value(QLatin1String(directorySetting)).toString());
 }
 
+QString ScreenshotDirectory::historyDirectory()
+{
+    const auto localData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return localData.isEmpty() ? QString() : QDir(localData).filePath(QStringLiteral("history"));
+}
+
 ScreenshotDirectory::Choice ScreenshotDirectory::chooseAndRemember(QWidget *parent)
 {
     const auto title = QCoreApplication::translate("ScreenshotDirectory", "选择截图存储目录");

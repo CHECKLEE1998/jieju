@@ -3,14 +3,23 @@
 #include "settings/shortcut_dialog.h"
 #include "update/app_updater.h"
 
+#include <QAccessible>
+#include <QCheckBox>
 #include <QDir>
 #include <QFileDialog>
+#include <QFrame>
+#include <QHelpEvent>
 #include <QKeySequenceEdit>
 #include <QLabel>
 #include <QPushButton>
+#include <QScreen>
+#include <QScopeGuard>
+#include <QScrollArea>
 #include <QSettings>
+#include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QtTest>
 #include <algorithm>
 
@@ -20,6 +29,10 @@ class ShortcutDialogTest final : public QObject
 
 private slots:
     void switchesSettingsPagesWithoutResizingOrEditingShortcut();
+    void showsIconNavigationAndSeparateDirectoryPage();
+    void configuresCaptureToolbar();
+    void scrollsAcrossIntermediatePagesAndRetargetsFromTheCurrentPosition();
+    void opensOneSidebarHintOnTheLeft();
     void buildsQuotedBackgroundCommandFromAnAbsolutePath();
     void changesScreenshotDirectoryWithoutClosingSettings();
 };
@@ -38,10 +51,11 @@ void ShortcutDialogTest::switchesSettingsPagesWithoutResizingOrEditingShortcut()
     about->setFocus();
     QTest::keyClick(about, Qt::Key_Space);
     QVERIFY(about->isChecked());
-    QVERIFY(!editor->isVisible());
+    QTRY_VERIFY(!editor->isVisible());
 #ifdef Q_OS_WIN
     const auto *update = dialog.findChild<QPushButton *>(QStringLiteral("updateAction"));
-    QVERIFY(update && update->isVisible());
+    QVERIFY(update);
+    QTRY_VERIFY(update->isVisible());
 #endif
     QCOMPARE(dialog.size(), dialogSize);
 
@@ -51,10 +65,26 @@ void ShortcutDialogTest::switchesSettingsPagesWithoutResizingOrEditingShortcut()
     QTest::mouseClick(appearance, Qt::LeftButton);
     QVERIFY(appearance->isChecked());
     const auto *theme = dialog.findChild<QPushButton *>(QStringLiteral("lightTheme"));
-    QVERIFY(theme && theme->isVisible());
+    QVERIFY(theme);
+    QTRY_VERIFY(theme->isVisible());
 #ifdef Q_OS_WIN
-    const auto *startup = dialog.findChild<QPushButton *>(QStringLiteral("launchOnStartup"));
+    auto *startup = dialog.findChild<QCheckBox *>(QStringLiteral("launchOnStartup"));
     QVERIFY(startup && startup->isVisible());
+    QCOMPARE(startup->isChecked(), LaunchOnStartup::isEnabled());
+    const auto *accessibleSwitch = QAccessible::queryAccessibleInterface(startup);
+    QVERIFY(accessibleSwitch);
+    QCOMPARE(accessibleSwitch->role(), QAccessible::CheckBox);
+    QVERIFY(accessibleSwitch->state().focusable && accessibleSwitch->state().checkable);
+    QCOMPARE(accessibleSwitch->text(QAccessible::Name), QStringLiteral("开机自动启动"));
+    // 断开持久化回调，只验证键盘和鼠标操作，避免写入真实注册表。
+    QVERIFY(QObject::disconnect(startup, SIGNAL(clicked(bool)), &dialog, nullptr));
+    const bool initialState = startup->isChecked();
+    startup->setFocus();
+    QTest::keyClick(startup, Qt::Key_Space);
+    QCOMPARE(startup->isChecked(), !initialState);
+    QTest::mouseClick(startup, Qt::LeftButton, Qt::NoModifier,
+                      QPoint(startup->width() - 5, startup->height() / 2));
+    QCOMPARE(startup->isChecked(), initialState);
     QVERIFY(!update->isVisible());
 #endif
     QCOMPARE(dialog.size(), dialogSize);
@@ -63,13 +93,223 @@ void ShortcutDialogTest::switchesSettingsPagesWithoutResizingOrEditingShortcut()
     QVERIFY(shortcuts);
     QTest::mouseClick(shortcuts, Qt::LeftButton);
     QVERIFY(shortcuts->isChecked());
-    QVERIFY(editor->isVisible());
+    QTRY_VERIFY(editor->isVisible());
     QCOMPARE(editor->keySequence(), defaultShortcut);
     QCOMPARE(dialog.size(), dialogSize);
 
     dialog.setPage(ShortcutDialog::Page::About);
     QVERIFY(about->isChecked());
     QVERIFY(!editor->isVisible());
+}
+
+void ShortcutDialogTest::showsIconNavigationAndSeparateDirectoryPage()
+{
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.show();
+    const auto dialogSize = dialog.size();
+    auto *shortcuts = dialog.findChild<QPushButton *>(QStringLiteral("settingsShortcuts"));
+    auto *appearance = dialog.findChild<QPushButton *>(QStringLiteral("settingsAppearance"));
+    auto *directories = dialog.findChild<QPushButton *>(QStringLiteral("settingsDirectories"));
+    auto *toolbar = dialog.findChild<QPushButton *>(QStringLiteral("settingsCaptureToolbar"));
+    auto *about = dialog.findChild<QPushButton *>(QStringLiteral("settingsAbout"));
+    QVERIFY(shortcuts);
+    QVERIFY(shortcuts->text().isEmpty());
+    QVERIFY(appearance && directories && toolbar && about);
+    for (const auto *button : {shortcuts, appearance, directories, toolbar, about}) {
+        QVERIFY(button->text().isEmpty());
+        QVERIFY(!button->icon().isNull());
+        QVERIFY(!button->accessibleName().isEmpty());
+        QCOMPARE(button->toolTip(), button->accessibleName());
+        QVERIFY(button->focusPolicy() & Qt::TabFocus);
+    }
+
+    const auto *pages = dialog.findChild<QStackedWidget *>(QStringLiteral("settingsPages"));
+    const auto *chooseDirectory = dialog.findChild<QPushButton *>(QStringLiteral("chooseScreenshotDirectory"));
+    const auto *openHistory = dialog.findChild<QPushButton *>(QStringLiteral("openHistoryDirectory"));
+    const auto *theme = dialog.findChild<QPushButton *>(QStringLiteral("lightTheme"));
+    const auto *heading = dialog.findChild<QWidget *>(QStringLiteral("settingsHeadingViewport"));
+    const auto *divider = dialog.findChild<QFrame *>(QStringLiteral("settingsColumnDivider"));
+    QVERIFY(pages && chooseDirectory && openHistory && theme && heading && divider);
+    QVERIFY(divider->isVisible());
+    QCOMPARE(divider->width(), 1);
+    QVERIFY(divider->mapTo(&dialog, QPoint()).x() > toolbar->mapTo(&dialog, toolbar->rect().topRight()).x());
+    QVERIFY(divider->mapTo(&dialog, QPoint()).x() < heading->mapTo(&dialog, QPoint()).x());
+    const auto pageTitle = [heading] {
+        for (const auto *label : heading->findChildren<QLabel *>(QStringLiteral("settingsPageTitle"))) {
+            if (label->mapTo(heading, QPoint()).y() == 0) {
+                return label->text();
+            }
+        }
+        return QString();
+    };
+    QCOMPARE(pageTitle(), QStringLiteral("按键设置"));
+
+    QTest::mouseClick(appearance, Qt::LeftButton);
+    QTRY_COMPARE(pageTitle(), QStringLiteral("个性化"));
+    QTRY_VERIFY(theme->isVisible());
+    QVERIFY(!chooseDirectory->isVisible() && !openHistory->isVisible());
+
+    directories->setFocus();
+    QTest::keyClick(directories, Qt::Key_Space);
+    QVERIFY(directories->isChecked());
+    QTRY_COMPARE(pageTitle(), QStringLiteral("目录"));
+    QTRY_VERIFY(chooseDirectory->isVisible() && openHistory->isVisible());
+    QVERIFY(!theme->isVisible());
+    QCOMPARE(dialog.size(), dialogSize);
+}
+
+void ShortcutDialogTest::configuresCaptureToolbar()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto format = QSettings::defaultFormat();
+    const auto organization = QCoreApplication::organizationName();
+    const auto restoreSettings = qScopeGuard([format, organization] {
+        QSettings::setDefaultFormat(format);
+        QCoreApplication::setOrganizationName(organization);
+    });
+    QCoreApplication::setOrganizationName(QStringLiteral("JiejuShortcutDialogTest"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
+    QCOMPARE(QSettings().status(), QSettings::NoError);
+
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.show();
+    auto *toolbar = dialog.findChild<QPushButton *>(QStringLiteral("settingsCaptureToolbar"));
+    QVERIFY(toolbar);
+    QTest::mouseClick(toolbar, Qt::LeftButton);
+    auto *page = dialog.findChild<QWidget *>(QStringLiteral("settingsToolbarPage"));
+    QVERIFY(page);
+    QTRY_VERIFY(page->isVisible());
+    const auto switches = page->findChildren<QCheckBox *>();
+    QCOMPARE(switches.size(), 15);
+    auto *continueSwitch = page->findChild<QCheckBox *>(QStringLiteral("continueSelectionSwitch"));
+    auto *arrowSwitch = page->findChild<QCheckBox *>(QStringLiteral("arrowAnnotationSwitch"));
+    auto *cancelSwitch = page->findChild<QCheckBox *>(QStringLiteral("cancelSelectionSwitch"));
+    auto *confirmSwitch = page->findChild<QCheckBox *>(QStringLiteral("confirmSelectionSwitch"));
+    QVERIFY(continueSwitch && arrowSwitch && cancelSwitch && confirmSwitch);
+    QVERIFY(arrowSwitch->isChecked());
+    QVERIFY(!continueSwitch->isChecked());
+    for (const auto *fixed : {cancelSwitch, confirmSwitch}) {
+        QVERIFY(fixed->isChecked());
+        QVERIFY(!fixed->isEnabled());
+    }
+
+    auto *scroll = page->findChild<QScrollArea *>(QStringLiteral("settingsToolbarOptions"));
+    QVERIFY(scroll);
+    scroll->ensureWidgetVisible(continueSwitch);
+    QTest::mouseClick(continueSwitch, Qt::LeftButton);
+    QVERIFY(continueSwitch->isChecked());
+    scroll->ensureWidgetVisible(arrowSwitch);
+    arrowSwitch->setFocus();
+    QTest::keyClick(arrowSwitch, Qt::Key_Space);
+    QVERIFY(!arrowSwitch->isChecked());
+    ShortcutDialog reopened(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    auto *savedContinue = reopened.findChild<QCheckBox *>(continueSwitch->objectName());
+    auto *savedArrow = reopened.findChild<QCheckBox *>(arrowSwitch->objectName());
+    QVERIFY(savedContinue && savedContinue->isChecked());
+    QVERIFY(savedArrow && !savedArrow->isChecked());
+}
+
+void ShortcutDialogTest::scrollsAcrossIntermediatePagesAndRetargetsFromTheCurrentPosition()
+{
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.show();
+    auto *pages = dialog.findChild<QStackedWidget *>(QStringLiteral("settingsPages"));
+    auto *indicator = dialog.findChild<QFrame *>(QStringLiteral("settingsPageIndicator"));
+    auto *motion = dialog.findChild<QVariantAnimation *>(QStringLiteral("settingsPageMotion"));
+    auto *appearance = dialog.findChild<QPushButton *>(QStringLiteral("settingsAppearance"));
+    auto *directories = dialog.findChild<QPushButton *>(QStringLiteral("settingsDirectories"));
+    auto *about = dialog.findChild<QPushButton *>(QStringLiteral("settingsAbout"));
+    auto *heading = dialog.findChild<QWidget *>(QStringLiteral("settingsHeadingViewport"));
+    QVERIFY(pages && indicator && motion && appearance && directories && about && heading);
+
+    QCOMPARE(indicator->width(), 3);
+    auto *start = dialog.findChild<QPushButton *>(QStringLiteral("settingsShortcuts"));
+    QVERIFY(start);
+    const int firstY = indicator->geometry().center().y();
+    QCOMPARE(firstY, start->geometry().center().y());
+    const QRect bodyBounds = pages->geometry();
+    auto *body = pages->currentWidget();
+    auto *marker = new QFrame(body);
+    marker->setStyleSheet(QStringLiteral("background: #f00000;"));
+    marker->setGeometry(body->width() - 18, 18, 12, 12);
+    marker->show();
+    auto *panel = pages->parentWidget();
+    const QPoint markerPoint = marker->mapTo(panel, marker->rect().center());
+    const auto markerColor = [panel, markerPoint] {
+        const auto frame = panel->grab();
+        return frame.toImage().pixelColor(markerPoint * frame.devicePixelRatio());
+    };
+    QCOMPARE(markerColor(), QColor("#f00000"));
+    dialog.setPage(ShortcutDialog::Page::About);
+    QCOMPARE(pages->currentIndex(), static_cast<int>(ShortcutDialog::Page::About));
+    QCOMPARE(motion->startValue().toReal(), 0.0);
+    QCOMPARE(motion->endValue().toReal(), 4.0);
+    const int longDuration = motion->duration();
+    QVERIFY(!pages->isVisible());
+    motion->setCurrentTime(longDuration / 4);
+    QCOMPARE(pages->geometry(), bodyBounds);
+    const auto faded = markerColor();
+    QVERIFY(faded.red() > faded.green() + 80);
+    QVERIFY(faded != QColor("#f00000"));
+
+    motion->setCurrentTime(longDuration / 2);
+    QCOMPARE(motion->currentValue().toReal(), 2.0);
+    const int middleY = indicator->geometry().center().y();
+    QCOMPARE(middleY, directories->geometry().center().y());
+    auto *titleStrip = heading->findChild<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+    QVERIFY(titleStrip);
+    QCOMPARE(titleStrip->y(), -2 * heading->height());
+    QVERIFY(markerColor().red() - markerColor().green() < 80);
+    if (auto *focused = dialog.focusWidget()) {
+        QVERIFY(!pages->isAncestorOf(focused));
+    }
+
+    dialog.setPage(ShortcutDialog::Page::Appearance);
+    QCOMPARE(pages->currentIndex(), static_cast<int>(ShortcutDialog::Page::Appearance));
+    QCOMPARE(indicator->geometry().center().y(), middleY);
+    QCOMPARE(motion->startValue().toReal(), 2.0);
+    QVERIFY(motion->duration() < longDuration);
+    QTRY_VERIFY(pages->isVisible());
+    QCOMPARE(indicator->geometry().center().y(), appearance->geometry().center().y());
+}
+
+void ShortcutDialogTest::opensOneSidebarHintOnTheLeft()
+{
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.move(160, 80);
+    dialog.show();
+    auto *appearance = dialog.findChild<QPushButton *>(QStringLiteral("settingsAppearance"));
+    auto *directories = dialog.findChild<QPushButton *>(QStringLiteral("settingsDirectories"));
+    auto *hint = dialog.findChild<QLabel *>(QStringLiteral("settingsSidebarHint"));
+    QVERIFY(appearance && directories && hint);
+    const auto hover = [](QPushButton *tab) {
+        const auto local = tab->rect().center();
+        QHelpEvent event(QEvent::ToolTip, local, tab->mapToGlobal(local));
+        QCoreApplication::sendEvent(tab, &event);
+    };
+    hover(appearance);
+    QVERIFY(hint->isVisible());
+    QCOMPARE(hint->text(), appearance->accessibleName());
+    QVERIFY(hint->frameGeometry().right() < appearance->mapToGlobal(QPoint()).x());
+    hover(directories);
+    QVERIFY(hint->isVisible());
+    QCOMPARE(hint->text(), directories->accessibleName());
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(directories, &leave);
+    QVERIFY(!hint->isVisible());
+
+    dialog.move(0, 0);
+    hover(appearance);
+    QVERIFY(hint->isVisible());
+    QVERIFY(appearance->screen()->availableGeometry().contains(hint->frameGeometry()));
+    const QRect anchor(appearance->mapToGlobal(QPoint()), appearance->size());
+    QVERIFY(!hint->frameGeometry().intersects(anchor));
 }
 
 void ShortcutDialogTest::buildsQuotedBackgroundCommandFromAnAbsolutePath()
@@ -103,7 +343,7 @@ void ShortcutDialogTest::changesScreenshotDirectoryWithoutClosingSettings()
 
     AppUpdater updater;
     ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
-    dialog.setPage(ShortcutDialog::Page::Appearance);
+    dialog.setPage(ShortcutDialog::Page::Directories);
     dialog.show();
     const auto originalSize = dialog.size();
     auto *choose = dialog.findChild<QPushButton *>(QStringLiteral("chooseScreenshotDirectory"));

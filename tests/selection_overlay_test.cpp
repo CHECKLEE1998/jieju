@@ -1,8 +1,12 @@
 #include "capture/selection_overlay.h"
+#include "capture/selection_toolbar.h"
+#include "capture/capture_toolbar_settings.h"
+#include "ui/motion.h"
 #include "capture/screenshot_redaction.h"
 #include "capture/text_recognition_panel.h"
 #include "ocr_layout_fixture.h"
 
+#include <QGraphicsEffect>
 #include <QApplication>
 #include <QClipboard>
 #include <QDir>
@@ -43,6 +47,19 @@ void dragSelection(SelectionOverlay &overlay, const QPoint &start, const QPoint 
     QTest::mouseRelease(&overlay, Qt::LeftButton, {}, end);
 }
 
+void sendToolEnter(SelectionOverlay &overlay, QPushButton *button)
+{
+    const QPoint center = button->rect().center();
+    QEnterEvent event(center, button->mapTo(&overlay, center), button->mapToGlobal(center));
+    QApplication::sendEvent(button, &event);
+}
+
+void sendToolLeave(QPushButton *button)
+{
+    QEvent event(QEvent::Leave);
+    QApplication::sendEvent(button, &event);
+}
+
 bool hasOfflineRecognitionRuntime()
 {
     const QDir directory(QCoreApplication::applicationDirPath());
@@ -75,23 +92,32 @@ class SelectionOverlayTest : public QObject
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
+    void initTestCase()
+    {
+        QVERIFY(m_preferences.isValid());
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setOrganizationName(QStringLiteral("JiejuSelectionOverlayTest"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_preferences.path());
+    }
     void waitsForConfirmation();
+    void continuesAfterCopyingAnnotatedSelection();
     void downloadsSelectionAndKeepsItOpen();
     void cancelsPendingSelection();
     void cancelsOnRightButtonRelease_data();
     void cancelsOnRightButtonRelease();
     void copiesColorUnderCursor();
     void keepsCaptureToolbarCompact();
+    void hidesContinueByDefault();
+    void removesHiddenToolsFromTheToolbarLayout();
     void separatesAnnotationAndCaptureTools_data();
     void separatesAnnotationAndCaptureTools();
     void keepsSaveActionsAndOptionsOnNarrowScreen();
-    void keepsColorBubbleClearOfToolbar();
     void movesAndResizesPendingSelection();
     void entersExactSelectionSizeOnScaledScreen();
     void drawsArrowFromFirstClickToSecondClick();
     void exposesPinActionForPendingSelection();
-    void hidesBubbleUntilDragEnds();
+    void hidesColorBubbleUntilSelectionClears();
     void drawsAnnotationsIntoConfirmation();
     void rendersMosaicAtPhysicalPixels();
     void undoesAndDeletesMosaic();
@@ -110,7 +136,11 @@ private slots:
     void showsToolNameOnHover();
     void showsSaveDirectoryBelowToolbar();
     void slidesToolbarHighlightAfterDwell();
+    void discardsStaleToolHintsDuringHoverChanges();
     void deletesOnlyTheSelectedAnnotation();
+
+private:
+    QTemporaryDir m_preferences;
 };
 
 void SelectionOverlayTest::waitsForConfirmation()
@@ -119,6 +149,7 @@ void SelectionOverlayTest::waitsForConfirmation()
     overlay.resize(400, 300);
     overlay.show();
     QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QSignalSpy continued(&overlay, &SelectionOverlay::capturedAndContinue);
     QApplication::clipboard()->setText(QStringLiteral("original clipboard"));
 
     dragSelection(overlay, QPoint(130, 100), QPoint(80, 60));
@@ -131,6 +162,7 @@ void SelectionOverlayTest::waitsForConfirmation()
     QVERIFY(confirm->mapTo(&overlay, QPoint()).y() >= 100);
     QTest::mouseClick(confirm, Qt::LeftButton);
     QCOMPARE(captured.size(), 1);
+    QVERIFY(continued.isEmpty());
     const QImage crop = qvariant_cast<QImage>(captured.first().first());
     QCOMPARE(crop.size(), QSize(50, 40));
     QCOMPARE(crop.pixelColor(0, 0), QColor(Qt::green));
@@ -141,6 +173,50 @@ void SelectionOverlayTest::waitsForConfirmation()
     QVERIFY(file.fileName().startsWith(QStringLiteral("JieJu-")));
     QCOMPARE(file.suffix(), QStringLiteral("png"));
     QCOMPARE(QImage(file.absoluteFilePath()).convertToFormat(crop.format()), crop);
+}
+
+void SelectionOverlayTest::continuesAfterCopyingAnnotatedSelection()
+{
+    using namespace CaptureToolbarSettings;
+    QVERIFY(setVisible(Tool::Continue, true));
+    const auto restoreVisibility = qScopeGuard([] { setVisible(Tool::Continue, false); });
+
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(400, 300);
+    overlay.show();
+    dragSelection(overlay, QPoint(80, 60), QPoint(310, 220));
+
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    auto *keepGoing = overlay.findChild<QPushButton *>(QStringLiteral("continueSelection"));
+    auto *rectangle = overlay.findChild<QPushButton *>(QStringLiteral("rectangleAnnotation"));
+    QVERIFY(confirm && rectangle);
+    QVERIFY(keepGoing && keepGoing->isVisible());
+    QCOMPARE(keepGoing->accessibleName(), QStringLiteral("保留并继续"));
+    QCOMPARE(keepGoing->toolTip(), keepGoing->accessibleName());
+    QCOMPARE(keepGoing->iconSize(), QSize(24, 24));
+    QVERIFY(!keepGoing->icon().isNull());
+    QCOMPARE(keepGoing->y(), confirm->y());
+    QCOMPARE(keepGoing->x() - confirm->geometry().right(), 4);
+
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QSignalSpy continued(&overlay, &SelectionOverlay::capturedAndContinue);
+    QVERIFY(continued.isValid());
+    QTest::mouseClick(rectangle, Qt::LeftButton);
+    dragSelection(overlay, QPoint(110, 90), QPoint(210, 145));
+    QTest::mouseClick(keepGoing, Qt::LeftButton);
+    QTest::mouseClick(keepGoing, Qt::LeftButton);
+    QTest::mouseClick(confirm, Qt::LeftButton);
+
+    QCOMPARE(continued.size(), 1);
+    QCOMPARE(captured.size(), 0);
+    const QImage crop = continued.first().first().value<QImage>();
+    QCOMPARE(crop.size(), QSize(230, 160));
+    QCOMPARE(crop.pixelColor(0, 0), QColor(Qt::green));
+    QVERIFY(crop.pixelColor(50, 30) != QColor(Qt::blue));
+    QCOMPARE(QApplication::clipboard()->image(), crop);
+    const auto urls = QApplication::clipboard()->mimeData()->urls();
+    QCOMPARE(urls.size(), 1);
+    QCOMPARE(QImage(urls.constFirst().toLocalFile()).convertToFormat(crop.format()), crop);
 }
 
 void SelectionOverlayTest::downloadsSelectionAndKeepsItOpen()
@@ -271,6 +347,49 @@ void SelectionOverlayTest::copiesColorUnderCursor()
     QVERIFY(overlay.isVisible());
 }
 
+void SelectionOverlayTest::hidesContinueByDefault()
+{
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(760, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(90, 85), QPoint(245, 180));
+    auto *keepGoing = overlay.findChild<QPushButton *>(QStringLiteral("continueSelection"));
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    auto *cancel = overlay.findChild<QPushButton *>(QStringLiteral("cancelSelection"));
+    QVERIFY(confirm && cancel && confirm->isVisible() && cancel->isVisible());
+    QVERIFY(keepGoing && !keepGoing->isVisible());
+}
+
+void SelectionOverlayTest::removesHiddenToolsFromTheToolbarLayout()
+{
+    using namespace CaptureToolbarSettings;
+    const auto restoreVisibility = qScopeGuard([] { QSettings().remove(QStringLiteral("capture/toolbar")); });
+    for (std::size_t i = 0; i < items().size(); ++i) {
+        if (items()[i].configurable) {
+            QVERIFY(setVisible(static_cast<Tool>(i), false));
+        }
+    }
+    QSettings().setValue(QStringLiteral("capture/toolbar/cancelSelection"), false);
+    QSettings().setValue(QStringLiteral("capture/toolbar/confirmSelection"), false);
+
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(760, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(90, 85), QPoint(245, 180));
+    auto *toolbar = overlay.findChild<QWidget *>(QStringLiteral("selectionTools"));
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    auto *cancel = overlay.findChild<QPushButton *>(QStringLiteral("cancelSelection"));
+    QVERIFY(toolbar && confirm && cancel && confirm->isVisible() && cancel->isVisible());
+    for (const auto &info : items()) {
+        auto *button = toolbar->findChild<QPushButton *>(QLatin1String(info.id));
+        QVERIFY(button);
+        QCOMPARE(button->isVisible(), !info.configurable);
+    }
+    QCOMPARE(confirm->y(), cancel->y());
+    QCOMPARE(confirm->x() - cancel->geometry().right(), 4);
+    QVERIFY(toolbar->width() < 100);
+}
+
 void SelectionOverlayTest::keepsCaptureToolbarCompact()
 {
     SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
@@ -290,7 +409,7 @@ void SelectionOverlayTest::keepsCaptureToolbarCompact()
     QVERIFY(pin && pin->isVisible());
     QCOMPARE(extract->size(), first->size());
     QCOMPARE(first->y(), last->y());
-    QVERIFY(toolbar->width() <= 540);
+    QVERIFY(toolbar->width() <= 580);
     auto *download = toolbar->findChild<QPushButton *>(QStringLiteral("downloadSelection"));
     QVERIFY(download && download->isVisible());
     QCOMPARE(download->size(), pin->size());
@@ -358,6 +477,8 @@ void SelectionOverlayTest::separatesAnnotationAndCaptureTools()
     QCOMPARE(wraps ? b.top() - a.bottom() : b.left() - a.right(), 4);
     const QPoint line = wraps ? QPoint(b.left() + 12, a.bottom() + 2) : QPoint(a.right() + 2, a.center().y());
     const QPoint gap = wraps ? QPoint(0, 1) : QPoint(1, 0);
+    const auto *toolbox = arrow->parentWidget();
+    QTRY_VERIFY(!toolbox->graphicsEffect() || !toolbox->graphicsEffect()->isEnabled());
     const QPixmap toolbar = arrow->parentWidget()->grab();
     const QImage pixels = toolbar.toImage();
     const auto colorAt = [&pixels](QPoint point) {
@@ -380,6 +501,10 @@ void SelectionOverlayTest::separatesAnnotationAndCaptureTools()
 
 void SelectionOverlayTest::keepsSaveActionsAndOptionsOnNarrowScreen()
 {
+    using namespace CaptureToolbarSettings;
+    QVERIFY(setVisible(Tool::Continue, true));
+    const auto restoreVisibility = qScopeGuard([] { setVisible(Tool::Continue, false); });
+
     SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
     overlay.resize(240, 420);
     overlay.show();
@@ -389,7 +514,12 @@ void SelectionOverlayTest::keepsSaveActionsAndOptionsOnNarrowScreen()
     const auto *pin = overlay.findChild<QPushButton *>(QStringLiteral("pinSelection"));
     const auto *download = overlay.findChild<QPushButton *>(QStringLiteral("downloadSelection"));
     const auto *saveToDirectory = overlay.findChild<QPushButton *>(QStringLiteral("saveSelectionToDirectory"));
+    const auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    const auto *keepGoing = overlay.findChild<QPushButton *>(QStringLiteral("continueSelection"));
     QVERIFY(toolbar && mosaic && pin && download && saveToDirectory);
+    QVERIFY(confirm && keepGoing && keepGoing->isVisible());
+    QCOMPARE(keepGoing->y(), confirm->y());
+    QCOMPARE(keepGoing->x() - confirm->geometry().right(), 4);
     QCOMPARE(download->y(), pin->y());
     QCOMPARE(download->x() - pin->geometry().right(), 4);
     QCOMPARE(saveToDirectory->y(), download->y());
@@ -411,27 +541,6 @@ void SelectionOverlayTest::keepsSaveActionsAndOptionsOnNarrowScreen()
     }
 }
 
-void SelectionOverlayTest::keepsColorBubbleClearOfToolbar()
-{
-    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
-    overlay.resize(550, 400);
-    overlay.show();
-    dragSelection(overlay, QPoint(90, 85), QPoint(245, 180));
-
-    auto *toolbar = overlay.findChild<QWidget *>(QStringLiteral("selectionTools"));
-    auto *bubble = overlay.findChild<QWidget *>(QStringLiteral("colorBubble"));
-    QVERIFY(toolbar && toolbar->isVisible());
-    QVERIFY(bubble);
-    const QPoint pointer = toolbar->geometry().topLeft() + QPoint(-4, -18);
-    QMouseEvent move(QEvent::MouseMove, QPointF(pointer), QPointF(pointer),
-                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(&overlay, &move);
-
-    QVERIFY(bubble->isVisible());
-    QVERIFY(overlay.rect().contains(bubble->geometry()));
-    QVERIFY(!toolbar->geometry().intersects(bubble->geometry()));
-}
-
 void SelectionOverlayTest::movesAndResizesPendingSelection()
 {
     QImage desktop = sampleDesktop();
@@ -441,10 +550,15 @@ void SelectionOverlayTest::movesAndResizesPendingSelection()
     overlay.resize(400, 300);
     overlay.show();
     QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    const auto *bubble = overlay.findChild<QWidget *>(QStringLiteral("colorBubble"));
+    QVERIFY(bubble);
 
     dragSelection(overlay, QPoint(40, 45), QPoint(150, 123));
+    QVERIFY(!bubble->isVisible());
     dragSelection(overlay, QPoint(90, 85), QPoint(120, 105));
+    QVERIFY(!bubble->isVisible());
     dragSelection(overlay, QPoint(192, 155), QPoint(217, 160));
+    QVERIFY(!bubble->isVisible());
     QCOMPARE(captured.size(), 0);
 
     auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
@@ -536,10 +650,10 @@ void SelectionOverlayTest::exposesPinActionForPendingSelection()
     QCOMPARE(pinned.first().at(1).toRect().size(), QSize(50, 40));
 }
 
-void SelectionOverlayTest::hidesBubbleUntilDragEnds()
+void SelectionOverlayTest::hidesColorBubbleUntilSelectionClears()
 {
     SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
-    overlay.resize(550, 420);
+    overlay.resize(760, 500);
     overlay.show();
     auto *bubble = overlay.findChild<QWidget *>(QStringLiteral("colorBubble"));
     QVERIFY(bubble);
@@ -553,6 +667,16 @@ void SelectionOverlayTest::hidesBubbleUntilDragEnds()
     QTest::mouseMove(&overlay, QPoint(180, 150));
     QVERIFY(!bubble->isVisible());
     QTest::mouseRelease(&overlay, Qt::LeftButton, {}, QPoint(180, 150));
+    QVERIFY(!bubble->isVisible());
+    QApplication::sendEvent(&overlay, &move);
+    QVERIFY(!bubble->isVisible());
+
+    overlay.clearSelection(true);
+    QApplication::sendEvent(&overlay, &move);
+    QVERIFY(!bubble->isVisible());
+
+    overlay.clearSelection();
+    QApplication::sendEvent(&overlay, &move);
     QVERIFY(bubble->isVisible());
 }
 
@@ -704,12 +828,12 @@ void SelectionOverlayTest::annotationStrokeStepperIsReadableAndClickable()
     const QImage image = stroke->grab().toImage();
     for (const QPoint center : {up, down}) {
         const qreal ratio = image.devicePixelRatio();
-        const QPoint near = (QPointF(center - QPoint(5, 4)) * ratio).toPoint();
-        const QPoint far = (QPointF(center + QPoint(5, 4)) * ratio).toPoint();
+        const QPoint topLeft = (QPointF(center - QPoint(5, 4)) * ratio).toPoint();
+        const QPoint bottomRight = (QPointF(center + QPoint(5, 4)) * ratio).toPoint();
         int darkest = 255;
         int lightest = 0;
-        for (int y = near.y(); y <= far.y(); ++y) {
-            for (int x = near.x(); x <= far.x(); ++x) {
+        for (int y = topLeft.y(); y <= bottomRight.y(); ++y) {
+            for (int x = topLeft.x(); x <= bottomRight.x(); ++x) {
                 const int lightness = image.pixelColor(x, y).lightness();
                 darkest = qMin(darkest, lightness);
                 lightest = qMax(lightest, lightness);
@@ -849,8 +973,12 @@ void SelectionOverlayTest::highlightsAndSelectsTheTopWindow()
     const QImage highlighted = overlay.grab().toImage();
     QCOMPARE(highlighted.pixelColor(point), QColor(Qt::white));
     QVERIFY(highlighted.pixelColor(24, 145).lightness() < 150);
+    const auto *bubble = overlay.findChild<QWidget *>(QStringLiteral("colorBubble"));
+    QVERIFY(bubble && bubble->isVisible());
 
     QTest::mouseClick(&overlay, Qt::LeftButton, {}, point);
+    QApplication::sendEvent(&overlay, &move);
+    QVERIFY(!bubble->isVisible());
     auto *confirm = overlay.findChild<QPushButton *>("confirmSelection");
     QVERIFY(confirm && confirm->isVisible());
     QSignalSpy captured(&overlay, &SelectionOverlay::captured);
@@ -1065,15 +1193,17 @@ void SelectionOverlayTest::appliesOfflineRedactionToExtractionAndPng()
     auto *pin = overlay.findChild<QPushButton *>(QStringLiteral("pinSelection"));
     auto *extract = overlay.findChild<QPushButton *>(QStringLiteral("extractSelectionText"));
     auto *status = overlay.findChild<QLabel *>(QStringLiteral("redactionStatus"));
-    QVERIFY(mosaic && pointer && all && passport && confirm && download && saveToDirectory && pin && extract && status);
+    const auto *keepGoing = overlay.findChild<QPushButton *>(QStringLiteral("continueSelection"));
+    QVERIFY(mosaic && pointer && all && passport && confirm && keepGoing
+            && download && saveToDirectory && pin && extract && status);
     QTest::mouseClick(mosaic, Qt::LeftButton);
     all->click();
-    QVERIFY(!confirm->isEnabled() && !download->isEnabled() && !saveToDirectory->isEnabled()
+    QVERIFY(!confirm->isEnabled() && !keepGoing->isEnabled() && !download->isEnabled() && !saveToDirectory->isEnabled()
             && !pin->isEnabled() && !extract->isEnabled());
     QVERIFY(status->text().contains(QStringLiteral("正在识别")));
 
     dragSelection(overlay, QPoint(610, 195), QPoint(617, 195));
-    QVERIFY(confirm->isEnabled());
+    QVERIFY(confirm->isEnabled() && keepGoing->isEnabled());
     QVERIFY(status->text().contains(QStringLiteral("选区已变更")));
     dragSelection(overlay, QPoint(617, 195), QPoint(610, 195));
     all->click();
@@ -1184,15 +1314,8 @@ void SelectionOverlayTest::showsSaveDirectoryBelowToolbar()
 {
     QTemporaryDir preferences;
     QVERIFY(preferences.isValid());
-    const auto format = QSettings::defaultFormat();
-    const auto organization = QCoreApplication::organizationName();
-    const auto restoreSettings = qScopeGuard([format, organization] {
-        QSettings::setDefaultFormat(format);
-        QCoreApplication::setOrganizationName(organization);
-    });
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QCoreApplication::setOrganizationName(QStringLiteral("JiejuDirectoryHoverTest"));
+    const auto setting = QStringLiteral("output/screenshotDirectory");
+    const auto restoreSettings = qScopeGuard([setting] { QSettings().remove(setting); });
 
     SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
     overlay.resize(620, 420);
@@ -1217,7 +1340,7 @@ void SelectionOverlayTest::showsSaveDirectoryBelowToolbar()
     QVERIFY(!hint->isVisible());
     const auto directory = preferences.filePath(QStringLiteral("截图目录"));
     QVERIFY(QDir().mkdir(directory));
-    QSettings().setValue(QStringLiteral("output/screenshotDirectory"), directory);
+    QSettings().setValue(setting, directory);
     enter();
     const auto lines = hint->text().split(u'\n');
     QCOMPARE(lines.first(), QStringLiteral("存储到指定目录"));
@@ -1235,12 +1358,9 @@ void SelectionOverlayTest::slidesToolbarHighlightAfterDwell()
     auto *toolbar = overlay.findChild<QWidget *>("selectionTools");
     auto *first = overlay.findChild<QPushButton *>("pointerAnnotation");
     auto *second = overlay.findChild<QPushButton *>("textAnnotation");
-    QVERIFY(toolbar && first && second);
-    const auto enter = [&overlay](QPushButton *button) {
-        const QPoint center = button->rect().center();
-        QEnterEvent event(center, button->mapTo(&overlay, center), button->mapToGlobal(center));
-        QApplication::sendEvent(button, &event);
-    };
+    auto *hint = overlay.findChild<QLabel *>("selectionToolHint");
+    QVERIFY(toolbar && first && second && hint);
+    QTRY_VERIFY(!toolbar->graphicsEffect() || !toolbar->graphicsEffect()->isEnabled());
     const QPoint beforePoint = first->geometry().center() - QPoint(first->width() / 2 - 4, 0);
     const QPoint afterPoint = second->geometry().center() + QPoint(second->width() / 2 - 4, 0);
     const QPoint gap((first->geometry().right() + second->geometry().left()) / 2, beforePoint.y());
@@ -1251,18 +1371,69 @@ void SelectionOverlayTest::slidesToolbarHighlightAfterDwell()
     const QColor idleFirst = sample(beforePoint);
     const QColor idleSecond = sample(afterPoint);
     const QColor idleGap = sample(gap);
-    enter(first);
+    sendToolEnter(overlay, first);
+    QVERIFY(hint->isVisible());
+    QCOMPARE(hint->text(), first->toolTip());
     const QColor highlighted = sample(beforePoint);
     QVERIFY(highlighted != idleFirst);
-    QEvent leave(QEvent::Leave);
-    QApplication::sendEvent(first, &leave);
-    enter(second);
+    sendToolLeave(first);
+    QVERIFY(!hint->isVisible());
+    sendToolEnter(overlay, second);
+    QVERIFY(!hint->isVisible());
     QTest::qWait(35);
+    QVERIFY(!hint->isVisible());
     QCOMPARE(sample(beforePoint), highlighted);
     QCOMPARE(sample(afterPoint), idleSecond);
     QTRY_VERIFY_WITH_TIMEOUT(sample(gap) != idleGap, 850);
-    QTRY_COMPARE_WITH_TIMEOUT(sample(beforePoint), idleFirst, 1000);
-    QTRY_VERIFY_WITH_TIMEOUT(sample(afterPoint) != idleSecond, 1000);
+    QTRY_VERIFY_WITH_TIMEOUT(hint->isVisible(), 1000);
+    QCOMPARE(hint->text(), second->toolTip());
+    QCOMPARE(sample(beforePoint), idleFirst);
+    QCOMPARE(sample(gap), idleGap);
+    QVERIFY(sample(afterPoint) != idleSecond);
+}
+
+void SelectionOverlayTest::discardsStaleToolHintsDuringHoverChanges()
+{
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(880, 540);
+    overlay.show();
+    dragSelection(overlay, QPoint(100, 70), QPoint(600, 330));
+    auto *toolbar = overlay.findChild<QWidget *>("selectionTools");
+    auto *hint = overlay.findChild<QLabel *>("selectionToolHint");
+    auto *first = overlay.findChild<QPushButton *>("pointerAnnotation");
+    auto *second = overlay.findChild<QPushButton *>("textAnnotation");
+    auto *third = overlay.findChild<QPushButton *>("arrowAnnotation");
+    QVERIFY(toolbar && hint && first && second && third);
+
+    sendToolEnter(overlay, first);
+    QCOMPARE(hint->text(), first->toolTip());
+    sendToolLeave(first);
+    sendToolEnter(overlay, second);
+    sendToolLeave(second);
+    sendToolEnter(overlay, first);
+    QVERIFY(hint->isVisible());
+    QCOMPARE(hint->text(), first->toolTip());
+
+    sendToolLeave(first);
+    sendToolEnter(overlay, second);
+    QTest::qWait(UiMotion::hoverDelay + UiMotion::transitionDuration / 2);
+    QVERIFY(!hint->isVisible());
+    sendToolLeave(second);
+    sendToolEnter(overlay, third);
+    QVERIFY(!hint->isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(hint->isVisible(), 1000);
+    QCOMPARE(hint->text(), third->toolTip());
+
+    static_cast<SelectionToolbar *>(toolbar)->fitWidth(410);
+    QVERIFY(!hint->isVisible());
+    sendToolEnter(overlay, first);
+    sendToolLeave(first);
+    sendToolEnter(overlay, second);
+    toolbar->hide();
+    QVERIFY(!hint->isVisible());
+    toolbar->show();
+    QTest::qWait(UiMotion::hoverDelay + UiMotion::transitionDuration + 40);
+    QVERIFY(!hint->isVisible());
 }
 
 void SelectionOverlayTest::deletesOnlyTheSelectedAnnotation()

@@ -1,4 +1,6 @@
 #include "app_theme.h"
+#include "control_feedback.h"
+#include "motion.h"
 #include "tool_icons.h"
 
 #include <QAbstractButton>
@@ -32,6 +34,9 @@ public:
         if (hint == SH_Button_FocusPolicy) {
             return Qt::TabFocus;
         }
+        if (hint == SH_Widget_Animation_Duration) {
+            return UiMotion::duration(UiMotion::controlDuration);
+        }
         return QProxyStyle::styleHint(hint, option, widget, returnData);
     }
 
@@ -43,30 +48,65 @@ protected:
                 button->clearFocus();
             }
         }
+        if (auto *widget = qobject_cast<QWidget *>(object)) {
+            ControlFeedback::updateFor(*widget, *event);
+        }
         return QProxyStyle::eventFilter(object, event);
     }
 };
 
 constexpr auto appStyle = R"(
     QLabel#appTitle { color: palette(window-text); font-size: 21px; font-weight: 600; }
-    QLabel#shortcutKey { color: %1; font-size: 13px; }
+    QLabel#shortcutKey { color: %1; font-size: 12px; }
     QFrame#previewPanel, QFrame#historyPanel { background: palette(alternate-base); border-radius: 13px;
         border: 1px solid palette(mid); }
-    QLabel#previewTitle, QLabel#historyTitle { color: palette(window-text); font-size: 14px; font-weight: 600; }
+    QLabel#previewTitle, QLabel#historyTitle, QLabel#historyHelpTitle, QLabel#newHistoryGroupLabel { color: palette(window-text); font-size: 14px; font-weight: 600; }
     QLabel#dimensions { color: %1; font-size: 12px; }
-    QLabel#historySelectionHint { color: %1; font-size: 12px; }
-    QLabel#status, QLabel#settingsHint, QLabel#historyEmpty { color: %1; font-size: 13px; }
-    QLabel#settingsError, QLabel#stitchError { color: %2; font-size: 13px; }
+    QLabel#status, QLabel#settingsHint, QLabel#historyEmpty, QLabel#historyHelpText,
+    QLabel[secondaryText="true"] { color: %1; font-size: 12px; }
+    QLabel#settingsError, QLabel#stitchError, QLabel#newHistoryGroupError { color: %2; font-size: 13px; }
+    QLabel#settingsPageTitle { color: palette(window-text); font-size: 18px; font-weight: 600; }
     QLabel#settingsTitle { color: palette(window-text); font-size: 15px; font-weight: 600; }
     QProgressBar#updateProgress { color: palette(window-text); background: palette(base); border: none; border-radius: 5px; }
     QProgressBar#updateProgress::chunk { background: palette(highlight); border-radius: 5px; }
     QListView#historyList { background: palette(base); color: palette(text);
-        border: none; border-radius: 8px; outline: none; padding: 3px; }
-    QListView#historyList::item { min-height: 45px; padding: 3px 65px 3px 6px; border-radius: 6px;
+        border: none; outline: none; padding: 3px; }
+    QListView#historyList::item { min-height: 45px; padding: 3px 0; border-radius: 6px;
         border: 1px solid transparent; }
     QListView#historyList::item:hover { background: palette(light); }
     QListView#historyList::item:selected { color: palette(highlighted-text); background: palette(button); }
     QListView#historyList::item:focus { border-color: palette(link); }
+    QTabBar#historyGroups::tab {
+        background: palette(alternate-base); color: palette(window-text);
+        border: 1px solid palette(mid); border-bottom-color: transparent;
+        border-top-left-radius: 7px; border-top-right-radius: 7px;
+        padding: 5px 8px; margin-right: 3px;
+    }
+    QTabBar#historyGroups::tab:selected { background: palette(base); border-bottom-color: palette(base); }
+    QTabBar#historyGroups::tab:hover { color: palette(link); }
+    QPushButton[historyHeaderAction="true"] {
+        color: palette(window-text); background: transparent; border: 1px solid transparent;
+        border-radius: 6px; padding: 0;
+    }
+    QPushButton[historyHeaderAction="true"]:hover { background: palette(light); color: palette(link); }
+    QPushButton[historyHeaderAction="true"]:focus { border-color: palette(link); }
+    QPushButton[historyHeaderAction="true"]:disabled { color: palette(mid); }
+    QFrame#historyHelpBubble {
+        background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 11px;
+    }
+    QDialog#newHistoryGroupDialog { background: palette(window); }
+    QLineEdit#newHistoryGroupName {
+        color: palette(text); background: palette(base); border: 1px solid palette(mid);
+        border-radius: 8px; padding: 0 10px; font-size: 14px;
+    }
+    QLineEdit#newHistoryGroupName:focus { border-color: palette(link); }
+    QLineEdit#historyGroupNameEditor {
+        color: palette(text); background: palette(base); border: 1px solid palette(link);
+        border-radius: 6px; padding: 2px 5px;
+    }
+    QToolButton#historyGroupRemove {
+        background: transparent; border: none; border-radius: 5px; padding: 0;
+    }
     QPushButton#clearHistory { color: %1; background: transparent; border: 1px solid transparent;
         border-radius: 6px; padding: 3px 8px; font-size: 13px; }
     QToolButton[historyAction="true"]:hover { background: palette(midlight); }
@@ -92,11 +132,15 @@ constexpr auto appStyle = R"(
     QPushButton[glassButton="true"]:focus, QDialogButtonBox QPushButton:focus {
         border: 2px solid palette(link); padding: 0 11px; }
     QPushButton#windowClose:hover, QPushButton#clearHistory:hover,
-    QToolButton#deleteHistoryEntry:hover, QPushButton#confirmClearHistory:hover {
+    QToolButton#deleteHistoryEntry:hover, QToolButton#historyGroupRemove:hover,
+    QPushButton#confirmClearHistory:hover, QPushButton#deleteHistoryGroup:hover,
+    QPushButton#batchDeleteHistory:hover, QPushButton#confirmBatchDeleteHistory:hover {
         color: #fff5f5; background: #E81123; border-color: #E81123; }
     QPushButton#windowClose:hover:pressed,
     QPushButton#clearHistory:hover:pressed, QToolButton#deleteHistoryEntry:hover:pressed,
-    QPushButton#confirmClearHistory:hover:pressed { background: #c50f1f; border-color: #c50f1f; }
+    QToolButton#historyGroupRemove:hover:pressed,
+    QPushButton#confirmClearHistory:hover:pressed, QPushButton#deleteHistoryGroup:hover:pressed,
+    QPushButton#batchDeleteHistory:hover:pressed, QPushButton#confirmBatchDeleteHistory:hover:pressed { background: #c50f1f; border-color: #c50f1f; }
     QPushButton#settingsButton, QPushButton#updateDownload {
         background: transparent; border-color: transparent; padding: 0; }
     QPushButton#settingsButton:hover, QPushButton#updateDownload:hover { background: palette(midlight); }
@@ -104,12 +148,14 @@ constexpr auto appStyle = R"(
     QPushButton#settingsButton:focus, QPushButton#updateDownload:focus { border-color: palette(link); padding: 0; }
     QPushButton[settingsTab="true"] {
         color: palette(window-text); background: transparent; border: 1px solid transparent;
-        border-left: 3px solid transparent; border-radius: 7px;
-        padding: 0 10px; min-height: 34px; text-align: left; font-size: 13px; }
+        border-radius: 8px; padding: 0; }
     QPushButton[settingsTab="true"]:hover { background: palette(light); }
-    QPushButton[settingsTab="true"]:checked {
-        background: palette(midlight); border-left-color: palette(link); font-weight: 600; }
+    QPushButton[settingsTab="true"]:checked { background: palette(midlight); }
     QPushButton[settingsTab="true"]:focus { border-color: palette(link); }
+    QFrame#settingsPageIndicator { background: palette(link); border: none; }
+    QFrame#settingsColumnDivider { background: palette(mid); border: none; }
+    QLabel#settingsSidebarHint {
+        color: palette(tooltip-text); padding: 7px 12px; font-size: 13px; font-weight: 600; }
     QPlainTextEdit#releaseNotesBody {
         color: palette(text); background: palette(alternate-base); border: 1px solid palette(mid);
         border-radius: 8px; padding: 8px; font-size: 13px; }
@@ -204,13 +250,13 @@ void applyAppTheme(QApplication &app)
     app.setStyle(style);
     app.installEventFilter(style);
     QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
-#ifdef Q_OS_WIN
-    font.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI Variable"),
+    font.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("SF Pro Text"),
+                      QStringLiteral("Helvetica Neue"), QStringLiteral("Segoe UI Variable Text"),
                       QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei UI"), font.family()});
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Han,
-        {QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei")});
-#endif
+        {QStringLiteral("PingFang SC"), QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei"),
+         QStringLiteral("Hiragino Sans GB"), QStringLiteral("Noto Sans CJK SC")});
 #endif
     font.setPointSize(10);
     app.setFont(font);

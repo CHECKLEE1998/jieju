@@ -1,5 +1,8 @@
 #include "selection_toolbar.h"
 
+#include "ui/motion.h"
+#include "ui/tool_icons.h"
+
 #include <QGridLayout>
 #include <QLineF>
 #include <QPainter>
@@ -15,7 +18,6 @@ constexpr int padding = 5;
 constexpr int separatorGap = 1;
 constexpr int separatorWidth = 1;
 constexpr int spacing = separatorWidth + 2 * separatorGap;
-constexpr int hoverDelay = 100;
 constexpr int singleRowClearance = 96;
 constexpr qreal pi = 3.141592653589793;
 }
@@ -38,17 +40,16 @@ SelectionToolbar::SelectionToolbar(QWidget *parent)
     layout->addLayout(m_grid);
 
     m_delay.setSingleShot(true);
-    m_delay.setInterval(hoverDelay);
     m_delay.setTimerType(Qt::PreciseTimer);
     connect(&m_delay, &QTimer::timeout, this, &SelectionToolbar::moveHighlight);
     m_motion.setStartValue(0.0);
     m_motion.setEndValue(1.0);
-    m_motion.setDuration(260);
-    m_motion.setEasingCurve(QEasingCurve::InOutCubic);
+    m_motion.setEasingCurve(UiMotion::transitionCurve);
     connect(&m_motion, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
         m_progress = value.toReal();
         update();
     });
+    connect(&m_motion, &QVariantAnimation::finished, this, &SelectionToolbar::hoverHighlightChanged);
 }
 
 void SelectionToolbar::addButton(QPushButton *button)
@@ -58,12 +59,19 @@ void SelectionToolbar::addButton(QPushButton *button)
 
 void SelectionToolbar::addAdjacentButtons(std::initializer_list<QPushButton *> buttons)
 {
-    m_buttonGroups.append(int(buttons.size()));
+    const int previousCount = int(m_buttons.size());
     for (auto *button : buttons) {
+        if (button->isHidden()) {
+            continue;
+        }
         button->setFixedSize(buttonWidth, buttonHeight);
-        button->setIconSize(QSize(iconSize, iconSize));
+        button->setMouseTracking(true);
+        button->setIconSize(QSize(toolIconSize, toolIconSize));
         m_buttons.append(button);
         m_grid->addWidget(button, 0, int(m_buttons.size()) - 1);
+    }
+    if (m_buttons.size() > previousCount) {
+        m_buttonGroups.append(int(m_buttons.size()) - previousCount);
     }
 }
 
@@ -79,6 +87,9 @@ void SelectionToolbar::setOptions(QWidget *options)
 
 void SelectionToolbar::fitWidth(int available)
 {
+    if (m_buttons.isEmpty()) {
+        return;
+    }
     const int count = int(m_buttons.size());
     int maxColumns = qBound(1, (available - 2 * padding + spacing) / (buttonWidth + spacing), count);
     const int fullRowWidth = count * (buttonWidth + spacing) + 2 * padding - spacing;
@@ -96,8 +107,11 @@ void SelectionToolbar::fitWidth(int available)
     int index = 0;
     int row = 0;
     int column = 0;
+    const bool splitAtSeparator = rows == 2 && m_separatorIndex > 0 && m_separatorIndex < columns
+        && count - m_separatorIndex <= columns;
     for (int group : m_buttonGroups) {
-        if (group <= columns && column + group > columns) {
+        const bool startsCaptureRow = splitAtSeparator && index == m_separatorIndex && column != 0;
+        if (startsCaptureRow || (group <= columns && column + group > columns)) {
             ++row;
             column = 0;
         }
@@ -115,15 +129,23 @@ void SelectionToolbar::fitWidth(int available)
 
 void SelectionToolbar::hover(QPushButton *button)
 {
+    if (m_pending == button) {
+        return;
+    }
     m_pending = button;
     m_delay.stop();
-    if (m_to.isEmpty() && button) {
-        m_to = QRectF(button->geometry());
-        m_from = m_to;
+    if (button && m_to.isEmpty()) {
+        m_from = m_to = QRectF(button->geometry());
         update();
-    } else if (button || !m_to.isEmpty()) {
-        m_delay.start();
+    } else if (!m_to.isEmpty() && (!button || m_to != QRectF(button->geometry()))) {
+        const int delay = UiMotion::duration(UiMotion::hoverDelay);
+        if (delay == 0) {
+            moveHighlight();
+            return;
+        }
+        m_delay.start(delay);
     }
+    emit hoverHighlightChanged();
 }
 
 void SelectionToolbar::clearHover()
@@ -135,6 +157,29 @@ void SelectionToolbar::clearHover()
     m_to = {};
     m_progress = 1;
     update();
+    emit hoverHighlightChanged();
+}
+
+void SelectionToolbar::updateHoverGeometry()
+{
+    if (m_pending && !m_delay.isActive() && m_to != QRectF(m_pending->geometry())) {
+        moveHighlight();
+    }
+}
+
+QPushButton *SelectionToolbar::hoveredButton() const
+{
+    return m_pending.data();
+}
+
+QPushButton *SelectionToolbar::settledHoverButton() const
+{
+    if (!m_pending || !m_pending->isVisible() || m_delay.isActive()
+        || m_motion.state() != QAbstractAnimation::Stopped || m_to.isEmpty()
+        || m_to != QRectF(m_pending->geometry())) {
+        return nullptr;
+    }
+    return m_pending.data();
 }
 
 void SelectionToolbar::moveHighlight()
@@ -143,15 +188,22 @@ void SelectionToolbar::moveHighlight()
         clearHover();
         return;
     }
+
     const QRectF target(m_pending->geometry());
-    if (target == m_to) {
-        return;
+    const int time = UiMotion::duration(UiMotion::transitionDuration);
+    if (target != m_to || time == 0) {
+        m_motion.stop();
+        m_from = highlightBounds();
+        m_to = target;
+        m_progress = time == 0 ? 1 : 0;
+        if (time == 0) {
+            update();
+        } else {
+            m_motion.setDuration(time);
+            m_motion.start();
+        }
     }
-    m_motion.stop();
-    m_from = highlightBounds();
-    m_to = target;
-    m_progress = 0;
-    m_motion.start();
+    emit hoverHighlightChanged();
 }
 
 QRectF SelectionToolbar::highlightBounds() const

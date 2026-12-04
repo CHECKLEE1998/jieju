@@ -10,12 +10,45 @@
 
 namespace {
 constexpr auto glyphProperty = "jiejuToolGlyph";
-constexpr auto sizeProperty = "jiejuToolIconSize";
+constexpr auto glyphSizeProperty = "jiejuToolGlyphSize";
+constexpr qreal glyphGrid = 18.0;
 
 void drawGlyph(QPainter &painter, ToolGlyph glyph)
 {
     QPainterPath path;
     switch (glyph) {
+    case ToolGlyph::Grip:
+        for (const qreal x : {5.5, 12.5}) {
+            for (const qreal y : {3.5, 9.0, 14.5}) {
+                path.addEllipse(QPointF(x, y), 1.35, 1.35);
+            }
+        }
+        painter.fillPath(path, painter.pen().color());
+        return;
+    case ToolGlyph::Add:
+        path.moveTo(4.0, 9.0);
+        path.lineTo(14.0, 9.0);
+        path.moveTo(9.0, 4.0);
+        path.lineTo(9.0, 14.0);
+        break;
+    case ToolGlyph::ChevronLeft:
+        path.moveTo(11.6, 3.6);
+        path.lineTo(6.4, 9);
+        path.lineTo(11.6, 14.4);
+        break;
+    case ToolGlyph::ChevronRight:
+        path.moveTo(6.4, 3.6);
+        path.lineTo(11.6, 9);
+        path.lineTo(6.4, 14.4);
+        break;
+    case ToolGlyph::Help:
+        path.addEllipse(QPointF(9, 9), 6.7, 6.7);
+        path.moveTo(7, 7);
+        path.cubicTo(7, 4.8, 11.3, 4.7, 11.3, 7.1);
+        path.cubicTo(11.3, 8.8, 9, 8.7, 9, 10.5);
+        path.moveTo(9, 12.8);
+        path.lineTo(9, 12.9);
+        break;
     case ToolGlyph::Keyboard:
         path.addRoundedRect(QRectF(2.3, 4.1, 13.4, 9.8), 2.1, 2.1);
         for (const qreal x : {5.6, 9.0, 12.4}) {
@@ -57,9 +90,9 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
             turn.translate(-center.x(), -center.y());
             path.addPath(turn.map(tooth));
         }
-        QPainterPath hole;
-        hole.addEllipse(center, 2.45, 2.45);
-        painter.fillPath(path.subtracted(hole), painter.pen().color());
+        QPainterPath silhouette = path.simplified();
+        silhouette.addEllipse(center, 2.45, 2.45);
+        painter.drawPath(silhouette);
         return;
     }
     case ToolGlyph::Confirm:
@@ -104,6 +137,7 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
         path.lineTo(13.6, 14.8);
         path.lineTo(15.2, 11.7);
         break;
+    case ToolGlyph::Folder:
     case ToolGlyph::FolderSave:
         path.moveTo(2.6, 12.9);
         path.lineTo(2.6, 5.5);
@@ -116,11 +150,13 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
         path.quadTo(15.4, 14.5, 13.8, 14.5);
         path.lineTo(4.2, 14.5);
         path.quadTo(2.6, 14.5, 2.6, 12.9);
-        path.moveTo(9, 8.1);
-        path.lineTo(9, 12.0);
-        path.moveTo(7.4, 10.6);
-        path.lineTo(9, 12.2);
-        path.lineTo(10.6, 10.6);
+        if (glyph == ToolGlyph::FolderSave) {
+            path.moveTo(9, 8.1);
+            path.lineTo(9, 12.0);
+            path.moveTo(7.4, 10.6);
+            path.lineTo(9, 12.2);
+            path.lineTo(10.6, 10.6);
+        }
         break;
     case ToolGlyph::Pointer:
         path.moveTo(4.4, 2.6);
@@ -239,8 +275,9 @@ QIcon toolIcon(ToolGlyph glyph, const QColor &color, int size)
         {
             QPainter painter(&pixmap);
             painter.setRenderHint(QPainter::Antialiasing);
-            painter.scale(size / 18.0, size / 18.0);
-            painter.setPen(QPen(color, 2.05, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const qreal scale = size / glyphGrid;
+            painter.scale(scale, scale);
+            painter.setPen(QPen(color, toolIconStroke / scale, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             drawGlyph(painter, glyph);
         }
         icon.addPixmap(pixmap);
@@ -251,7 +288,8 @@ QIcon toolIcon(ToolGlyph glyph, const QColor &color, int size)
 void setThemedToolIcon(QAbstractButton &button, ToolGlyph glyph, int size)
 {
     button.setProperty(glyphProperty, static_cast<int>(glyph));
-    button.setProperty(sizeProperty, size);
+    button.setProperty(glyphSizeProperty, size);
+    button.setIconSize(QSize(size, size));
     button.setIcon(toolIcon(glyph, QApplication::palette().color(QPalette::WindowText), size));
 }
 
@@ -264,7 +302,7 @@ void refreshThemedToolIcons()
         }
         const auto glyph = button->property(glyphProperty);
         if (glyph.isValid()) {
-            setThemedToolIcon(*button, static_cast<ToolGlyph>(glyph.toInt()), button->property(sizeProperty).toInt());
+            setThemedToolIcon(*button, static_cast<ToolGlyph>(glyph.toInt()), button->property(glyphSizeProperty).toInt());
         }
     }
 }

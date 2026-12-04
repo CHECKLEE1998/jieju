@@ -23,6 +23,7 @@ public:
 
 signals:
     void captured(const QImage &image);
+    void capturedAndContinue(const QImage &image);
     void savedToDirectory(const QString &path);
     void pinned(const QImage &image, const QRect &geometry);
     void cancelled();

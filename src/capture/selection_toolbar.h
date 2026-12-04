@@ -15,8 +15,9 @@ class QPushButton;
 
 class SelectionToolbar final : public QFrame
 {
+    Q_OBJECT
+
 public:
-    static constexpr int iconSize = 22;
     static constexpr int cornerRadius = 13;
 
     explicit SelectionToolbar(QWidget *parent);
@@ -27,6 +28,12 @@ public:
     void fitWidth(int available);
     void hover(QPushButton *button);
     void clearHover();
+    void updateHoverGeometry();
+    QPushButton *hoveredButton() const;
+    QPushButton *settledHoverButton() const;
+
+signals:
+    void hoverHighlightChanged();
 
 protected:
     void paintEvent(QPaintEvent *event) override;

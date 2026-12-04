@@ -131,10 +131,12 @@ ColorBubble::ColorBubble(QWidget *parent)
     layout->addWidget(m_magnifier);
     layout->addSpacing(3);
     m_coordinates->setObjectName(QStringLiteral("colorCoordinates"));
+    m_coordinates->setProperty("secondaryText", true);
     m_coordinates->setForegroundRole(QPalette::PlaceholderText);
     layout->addWidget(m_coordinates);
 
     m_hint->setObjectName(QStringLiteral("colorHint"));
+    m_hint->setProperty("secondaryText", true);
     m_hint->setForegroundRole(QPalette::PlaceholderText);
     m_hint->setText(tr("C 拾取颜色  ·  Tab 切换格式"));
     layout->addWidget(m_hint);

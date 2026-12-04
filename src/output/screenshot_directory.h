@@ -12,5 +12,6 @@ struct Choice
 };
 
 QString configured();
+QString historyDirectory();
 Choice chooseAndRemember(QWidget *parent);
 }

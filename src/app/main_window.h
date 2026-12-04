@@ -13,7 +13,6 @@ class HistoryPanel;
 class QFrame;
 class QKeySequence;
 class QLabel;
-class QListView;
 class QPushButton;
 class QShortcut;
 
@@ -38,7 +37,7 @@ private:
     void startCapture();
     void restoreWindow(const QString &status = {});
     void returnFromCapture();
-    void showCapture(const QImage &image);
+    void saveCapture(const QImage &image, bool takeAnother = false);
     void stitchHistory(const QModelIndexList &entries);
     void loadHistoryEntry(const QModelIndex &index);
     void setPreview(const QImage &image);
@@ -62,7 +61,6 @@ private:
     PinnedImages m_pins;
     QPersistentModelIndex m_previewEntry;
     HistoryPanel *m_historyPanel;
-    QListView *m_historyView;
     ImagePreview *m_preview;
     QFrame *m_previewPanel;
     QWidget *m_outputActions;

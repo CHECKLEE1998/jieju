@@ -34,12 +34,13 @@ class SelectionOverlay final : public QWidget
 
 public:
     SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF> windowTargets = {});
-    void clearSelection();
+    void clearSelection(bool selectionOnAnotherScreen = false);
     void setColorFormat(ColorFormat format);
 
 signals:
     void selectionReady();
     void captured(const QImage &image);
+    void capturedAndContinue(const QImage &image);
     void pinned(const QImage &image, const QRect &geometry);
     void savedToDirectory(const QString &path);
     void scrollRequested(const QRect &geometry);
@@ -59,9 +60,11 @@ protected:
 private:
     void updateToolbar();
     void updateToolHint();
+    QString wrappedDirectoryHint(const QString &detail) const;
     void updateSizeEditor();
     void resizeSelection(const QSize &pixels);
-    void finishSelection(bool pin);
+    enum class FinishAction { Confirm, Continue, Pin };
+    void finishSelection(FinishAction action);
     void downloadSelection();
     void saveSelectionToDirectory();
     QImage renderSelection();
@@ -126,7 +129,6 @@ private:
     SelectionToolbar *m_toolbar;
     QLabel *m_toolHint;
     SelectionSizeEditor *m_sizeEditor;
-    QPushButton *m_hoveredTool = nullptr;
     ColorBubble *m_colorBubble;
     QButtonGroup *m_annotationButtons;
     AnnotationOptions *m_options;
@@ -168,5 +170,6 @@ private:
     ColorFormat m_colorFormat = ColorFormat::Hex;
     bool m_dragging = false;
     bool m_finished = false;
+    bool m_otherScreenHasSelection = false;
     bool m_redactionMode = false;
 };

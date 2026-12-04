@@ -1,5 +1,6 @@
 #include "pinned_image.h"
 #include "capture/text_recognition_panel.h"
+#include "ui/motion.h"
 #include "ui/tool_icons.h"
 
 #include <QContextMenuEvent>
@@ -80,7 +81,7 @@ PinnedImage::PinnedImage(QImage image, const QRect &placement)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       m_image(std::move(image)),
       m_contextMenu(new QMenu(this)),
-      m_closeButton(new QPushButton(toolIcon(ToolGlyph::Cancel, QColor("#f7f7fa"), 15), QString(), this))
+      m_closeButton(new QPushButton(toolIcon(ToolGlyph::Cancel, QColor("#f7f7fa")), QString(), this))
 {
     setWindowTitle(tr("桌面贴图"));
     setAccessibleName(windowTitle());
@@ -94,8 +95,8 @@ PinnedImage::PinnedImage(QImage image, const QRect &placement)
     m_closeButton->setObjectName(QStringLiteral("pinClose"));
     m_closeButton->setAccessibleName(tr("关闭贴图"));
     m_closeButton->setToolTip(m_closeButton->accessibleName());
-    m_closeButton->setFixedSize(28, 28);
-    m_closeButton->setIconSize(QSize(15, 15));
+    m_closeButton->setFixedSize(32, 32);
+    m_closeButton->setIconSize(QSize(toolIconSize, toolIconSize));
     m_closeButton->setCursor(Qt::PointingHandCursor);
     m_closeButton->setFocusPolicy(Qt::NoFocus);
     m_closeButton->setStyleSheet(QStringLiteral(R"(
@@ -119,6 +120,7 @@ void PinnedImage::enterEvent(QEnterEvent *event)
 {
     QWidget::enterEvent(event);
     m_closeButton->show();
+    UiMotion::reveal(*m_closeButton, UiMotion::revealDuration);
 }
 
 void PinnedImage::leaveEvent(QEvent *event)

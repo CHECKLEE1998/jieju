@@ -4,12 +4,20 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPainter>
+#include <QSaveFile>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
+constexpr auto layoutFileName = ".jieju-history.json";
+
 bool newestFirst(const QFileInfo &left, const QFileInfo &right)
 {
     const auto leftTime = left.lastModified();
@@ -21,33 +29,39 @@ bool newestFirst(const QFileInfo &left, const QFileInfo &right)
 CaptureHistory::CaptureHistory(const QString &directory, QObject *parent)
     : QAbstractListModel(parent), m_directory(directory)
 {
-    if (!m_directory.isEmpty()) {
-        m_files = QDir(m_directory).entryInfoList({QStringLiteral("*.png")},
-                                                 QDir::Files | QDir::NoSymLinks);
-        std::sort(m_files.begin(), m_files.end(), newestFirst);
+    if (m_directory.isEmpty()) {
+        return;
     }
+
+    auto files = QDir(m_directory).entryInfoList({QStringLiteral("*.png")}, QDir::Files | QDir::NoSymLinks);
+    std::sort(files.begin(), files.end(), newestFirst);
+    m_entries.reserve(files.size());
+    for (const QFileInfo &file : files) {
+        m_entries.append(Entry{file, {}});
+    }
+    loadLayout();
 }
 
 int CaptureHistory::rowCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : int(m_files.size());
+    return parent.isValid() ? 0 : int(m_entries.size());
 }
 
 bool CaptureHistory::removeRows(int row, int count, const QModelIndex &parent)
 {
-    if (parent.isValid() || row < 0 || row >= m_files.size() || count <= 0 || count > m_files.size() - row) {
+    if (parent.isValid() || row < 0 || row >= m_entries.size() || count <= 0 || count > m_entries.size() - row) {
         return false;
     }
 
     bool removedAll = true;
     for (int i = row + count - 1; i >= row; --i) {
-        const QString path = m_files.at(i).absoluteFilePath();
+        const QString path = m_entries.at(i).file.absoluteFilePath();
         if (!QFile::remove(path) && QFileInfo::exists(path)) {
             removedAll = false;
             continue;
         }
         beginRemoveRows({}, i, i);
-        m_files.removeAt(i);
+        m_entries.removeAt(i);
         m_thumbnails.remove(path);
         endRemoveRows();
     }
@@ -56,11 +70,11 @@ bool CaptureHistory::removeRows(int row, int count, const QModelIndex &parent)
 
 QVariant CaptureHistory::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid() || index.model() != this || index.row() >= m_files.size()) {
+    if (!containsIndex(index)) {
         return {};
     }
 
-    const auto &file = m_files.at(index.row());
+    const auto &file = m_entries.at(index.row()).file;
     if (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::AccessibleTextRole) {
         return file.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     }
@@ -107,25 +121,272 @@ QModelIndex CaptureHistory::store(const QImage &image)
         return {};
     }
 
-    const QFileInfo file(path);
-    const auto position = std::lower_bound(m_files.cbegin(), m_files.cend(), file, newestFirst);
-    const int row = int(position - m_files.cbegin());
-    beginInsertRows({}, row, row);
-    m_files.insert(row, file);
+    const Entry entry{QFileInfo(path), {}};
+    if (m_savedNames.contains(entry.file.fileName())) {
+        // 删除后文件名可能被复用。先写入新记录，避免重启时继承旧截图的分组。
+        auto entries = m_entries;
+        entries.prepend(entry);
+        if (!saveLayout(m_groups, entries)) {
+            QFile::remove(path);
+            return {};
+        }
+    }
+
+    beginInsertRows({}, 0, 0);
+    m_entries.prepend(entry);
     endInsertRows();
-    return index(row, 0);
+    return index(0, 0);
 }
 
 QFileInfo CaptureHistory::file(const QModelIndex &index) const
 {
-    if (!index.isValid() || index.model() != this || index.row() >= m_files.size()) {
+    if (!containsIndex(index)) {
         return {};
     }
-    return m_files.at(index.row());
+    return m_entries.at(index.row()).file;
 }
 
 QImage CaptureHistory::image(const QModelIndex &index) const
 {
     const QFileInfo source = file(index);
     return source.filePath().isEmpty() ? QImage() : QImageReader(source.absoluteFilePath(), "png").read();
+}
+
+QString CaptureHistory::allGroupsLabel()
+{
+    return tr("全部");
+}
+
+QString CaptureHistory::defaultGroupLabel()
+{
+    return tr("未分组");
+}
+
+QStringList CaptureHistory::groups() const
+{
+    return m_groups;
+}
+
+QString CaptureHistory::group(const QModelIndex &index) const
+{
+    return containsIndex(index) ? m_entries.at(index.row()).group : QString();
+}
+
+bool CaptureHistory::createGroup(const QString &name)
+{
+    const auto trimmed = name.trimmed();
+    if (!groupNameAvailable(trimmed)) {
+        return false;
+    }
+
+    auto groups = m_groups;
+    groups.append(trimmed);
+    return applyGroups(std::move(groups), m_entries);
+}
+
+bool CaptureHistory::renameGroup(const QString &name, const QString &replacement)
+{
+    const qsizetype index = m_groups.indexOf(name);
+    const auto trimmed = replacement.trimmed();
+    if (index < 0) {
+        return false;
+    }
+    if (trimmed == name) {
+        return true;
+    }
+    if (!groupNameAvailable(trimmed, index)) {
+        return false;
+    }
+
+    auto groups = m_groups;
+    auto entries = m_entries;
+    groups[index] = trimmed;
+    for (auto &entry : entries) {
+        if (entry.group == name) {
+            entry.group = trimmed;
+        }
+    }
+    return applyGroups(std::move(groups), std::move(entries), name, trimmed);
+}
+
+bool CaptureHistory::removeGroup(const QString &name)
+{
+    const qsizetype index = m_groups.indexOf(name);
+    if (index < 0) {
+        return false;
+    }
+
+    auto groups = m_groups;
+    auto entries = m_entries;
+    groups.removeAt(index);
+    for (auto &entry : entries) {
+        if (entry.group == name) {
+            entry.group.clear();
+        }
+    }
+    return applyGroups(std::move(groups), std::move(entries), name);
+}
+
+bool CaptureHistory::moveGroup(const QString &name, qsizetype destination)
+{
+    const qsizetype index = m_groups.indexOf(name);
+    if (index < 0 || destination < 0 || destination >= m_groups.size()) {
+        return false;
+    }
+    if (index == destination) {
+        return true;
+    }
+
+    auto groups = m_groups;
+    groups.move(index, destination);
+    return applyGroups(std::move(groups), m_entries);
+}
+
+bool CaptureHistory::groupNameAvailable(const QString &name, qsizetype ignored) const
+{
+    if (name.isEmpty() || name.compare(defaultGroupLabel(), Qt::CaseInsensitive) == 0
+        || name.compare(allGroupsLabel(), Qt::CaseInsensitive) == 0) {
+        return false;
+    }
+    for (qsizetype i = 0; i < m_groups.size(); ++i) {
+        if (i != ignored && name.compare(m_groups.at(i), Qt::CaseInsensitive) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CaptureHistory::applyGroups(QStringList groups, QList<Entry> entries,
+                                 const QString &previousGroup, const QString &replacement)
+{
+    if (!saveLayout(groups, entries)) {
+        return false;
+    }
+
+    m_groups = std::move(groups);
+    m_entries = std::move(entries);
+    emit groupsChanged(previousGroup, replacement);
+    return true;
+}
+
+bool CaptureHistory::moveEntry(const QModelIndex &index, const QString &targetGroup, const QModelIndex &before)
+{
+    if (!containsIndex(index) || (!targetGroup.isEmpty() && !m_groups.contains(targetGroup))
+        || (before.isValid() && (!containsIndex(before) || group(before) != targetGroup))) {
+        return false;
+    }
+    return applyEntryPlacement(index, targetGroup, before);
+}
+
+bool CaptureHistory::reorderEntry(const QModelIndex &index, const QModelIndex &before)
+{
+    if (!containsIndex(index) || (before.isValid() && !containsIndex(before))) {
+        return false;
+    }
+    return applyEntryPlacement(index, group(index), before);
+}
+
+bool CaptureHistory::applyEntryPlacement(const QModelIndex &index, const QString &targetGroup,
+                                         const QModelIndex &before)
+{
+    if (index == before) {
+        return true;
+    }
+
+    const int sourceRow = index.row();
+    auto entries = m_entries;
+    auto entry = entries.takeAt(sourceRow);
+    entry.group = targetGroup;
+    const int destination = before.isValid() ? before.row() - (sourceRow < before.row()) : int(entries.size());
+    if (destination == sourceRow && group(index) == targetGroup) {
+        return true;
+    }
+
+    entries.insert(destination, std::move(entry));
+    if (!saveLayout(m_groups, entries)) {
+        return false;
+    }
+
+    if (destination != sourceRow) {
+        // Qt 的目标位置按移动前的行号计算，保留原有选中项与预览索引。
+        const int insertion = destination + (destination > sourceRow);
+        beginMoveRows({}, sourceRow, sourceRow, {}, insertion);
+        m_entries = std::move(entries);
+        endMoveRows();
+    } else {
+        m_entries = std::move(entries);
+    }
+    emit entryPlacementChanged();
+    return true;
+}
+
+bool CaptureHistory::containsIndex(const QModelIndex &index) const
+{
+    return index.isValid() && index.model() == this && index.row() < m_entries.size();
+}
+
+void CaptureHistory::loadLayout()
+{
+    QFile file(QDir(m_directory).filePath(QLatin1String(layoutFileName)));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return;
+    }
+    const auto layout = QJsonDocument::fromJson(file.readAll()).object();
+    const auto groups = layout.value(QStringLiteral("groups")).toArray();
+    for (const auto &item : groups) {
+        const auto name = item.toString().trimmed();
+        if (!name.isEmpty() && !m_groups.contains(name, Qt::CaseInsensitive)) {
+            m_groups.append(name);
+        }
+    }
+
+    struct Placement
+    {
+        qsizetype rank = -1;
+        QString group;
+    };
+    const auto order = layout.value(QStringLiteral("order")).toArray();
+    QHash<QString, Placement> placements;
+    for (qsizetype row = 0; row < order.size(); ++row) {
+        const auto record = order.at(row).toObject();
+        const auto name = record.value(QStringLiteral("file")).toString();
+        if (!name.isEmpty() && !placements.contains(name)) {
+            const auto group = record.value(QStringLiteral("group")).toString();
+            placements.insert(name, Placement{row, m_groups.contains(group) ? group : QString()});
+        }
+    }
+
+    for (auto &entry : m_entries) {
+        entry.group = placements.value(entry.file.fileName()).group;
+    }
+    // 目录里后来出现的 PNG 按时间放在最前面，已有记录沿用手动顺序。
+    std::stable_sort(m_entries.begin(), m_entries.end(), [&placements](const Entry &left, const Entry &right) {
+        return placements.value(left.file.fileName()).rank < placements.value(right.file.fileName()).rank;
+    });
+    m_savedNames = QSet<QString>(placements.keyBegin(), placements.keyEnd());
+}
+
+bool CaptureHistory::saveLayout(const QStringList &groups, const QList<Entry> &entries)
+{
+    if (m_directory.isEmpty() || !QDir().mkpath(m_directory)) {
+        return false;
+    }
+
+    QJsonArray order;
+    QSet<QString> names;
+    for (const auto &entry : entries) {
+        const auto name = entry.file.fileName();
+        order.append(QJsonObject{{QStringLiteral("file"), name}, {QStringLiteral("group"), entry.group}});
+        names.insert(name);
+    }
+    const QJsonObject layout{{QStringLiteral("groups"), QJsonArray::fromStringList(groups)},
+                             {QStringLiteral("order"), order}};
+    const auto contents = QJsonDocument(layout).toJson(QJsonDocument::Compact);
+    QSaveFile file(QDir(m_directory).filePath(QLatin1String(layoutFileName)));
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit()) {
+        return false;
+    }
+
+    m_savedNames = std::move(names);
+    return true;
 }

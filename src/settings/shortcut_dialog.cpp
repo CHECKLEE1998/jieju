@@ -1,26 +1,42 @@
 #include "shortcut_dialog.h"
+#include "capture/capture_toolbar_settings.h"
 #include "global_capture_shortcut.h"
 #include "launch_on_startup.h"
 #include "output/screenshot_directory.h"
 #include "ui/app_theme.h"
+#include "ui/motion.h"
+#include "ui/scroll_bar_style.h"
 #include "ui/tool_icons.h"
 #include "ui/window_chrome.h"
 #include "update/app_updater.h"
 
 #include <QButtonGroup>
+#include <QCheckBox>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
+#include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QKeySequenceEdit>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
+#include <QPixmap>
 #include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QStackedLayout>
 #include <QStackedWidget>
+#include <QToolTip>
+#include <QUrl>
+#include <QVariantAnimation>
 #include <QVBoxLayout>
 #include <utility>
 
@@ -74,6 +90,371 @@ private:
 
     QString m_fullText;
 };
+
+class SettingsHint final : public QLabel
+{
+public:
+    using QLabel::QLabel;
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setBrush(palette().color(QPalette::ToolTipBase));
+        painter.setPen(palette().color(QPalette::Mid));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+        painter.end();
+        QLabel::paintEvent(event);
+    }
+};
+
+class SettingsSidebar final : public QWidget
+{
+public:
+    explicit SettingsSidebar(QWidget *parent)
+        : QWidget(parent), m_tabs(new QVBoxLayout(this)), m_indicator(new QFrame(this)),
+          m_hint(new SettingsHint(this, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowTransparentForInput))
+    {
+        setFixedWidth(tabWidth);
+        m_tabs->setContentsMargins(0, 0, 0, 0);
+        m_tabs->setSpacing(tabSpacing);
+        m_tabs->addStretch();
+        m_indicator->setObjectName(QStringLiteral("settingsPageIndicator"));
+        m_indicator->setFixedSize(3, 24);
+        m_indicator->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_hint->setObjectName(QStringLiteral("settingsSidebarHint"));
+        m_hint->setTextFormat(Qt::PlainText);
+        m_hint->setAttribute(Qt::WA_ShowWithoutActivating);
+        m_hint->setAttribute(Qt::WA_TranslucentBackground);
+        parent->installEventFilter(this);
+    }
+
+    QPushButton *addTab(const QString &title, const QString &name, ToolGlyph glyph)
+    {
+        auto *button = new QPushButton(this);
+        button->setObjectName(name);
+        button->setProperty("settingsTab", true);
+        button->setFixedSize(tabWidth, tabHeight);
+        button->setToolTip(title);
+        button->setAccessibleName(title);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFocusPolicy(Qt::TabFocus);
+        button->setAutoDefault(false);
+        button->setCheckable(true);
+        button->installEventFilter(this);
+        setThemedToolIcon(*button, glyph);
+        m_tabs->insertWidget(m_tabs->count() - 1, button);
+        m_indicator->raise();
+        return button;
+    }
+
+    void setPosition(qreal page)
+    {
+        const int top = qRound(page * (tabHeight + tabSpacing)) + (tabHeight - m_indicator->height()) / 2;
+        m_indicator->move(0, top);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        const auto type = event->type();
+        if (auto *tab = qobject_cast<QPushButton *>(watched)) {
+            if (type == QEvent::ToolTip) {
+                showHint(*tab);
+                return true;
+            }
+            if (m_hintAnchor == tab && (type == QEvent::Leave || type == QEvent::MouseButtonPress
+                                         || type == QEvent::Hide)) {
+                hideHint();
+            }
+        } else if (type == QEvent::WindowDeactivate || type == QEvent::Hide || type == QEvent::Move) {
+            hideHint();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+private:
+    void showHint(QPushButton &tab)
+    {
+        QToolTip::hideText();
+        m_hintAnchor = &tab;
+        m_hint->setText(tab.accessibleName());
+        m_hint->adjustSize();
+        const QRect anchor(tab.mapToGlobal(QPoint()), tab.size());
+        const auto *screen = QGuiApplication::screenAt(anchor.center());
+        const QRect room = (screen ? screen : tab.screen())->availableGeometry().adjusted(8, 8, -8, -8);
+        constexpr int gap = 8;
+        const int width = m_hint->width();
+        const int height = m_hint->height();
+        int x = anchor.left() - width - gap;
+        int y = anchor.center().y() - height / 2;
+        if (x < room.left()) {
+            x = room.left();
+            y = anchor.bottom() + gap;
+            if (y + height > room.bottom()) {
+                y = anchor.top() - height - gap;
+            }
+        }
+        const int bottom = qMax(room.top(), room.bottom() - height + 1);
+        m_hint->move(x, qBound(room.top(), y, bottom));
+        m_hint->show();
+    }
+
+    void hideHint()
+    {
+        m_hintAnchor = nullptr;
+        m_hint->hide();
+    }
+
+    static constexpr int tabWidth = 44;
+    static constexpr int tabHeight = 42;
+    static constexpr int tabSpacing = 6;
+    QVBoxLayout *m_tabs;
+    QFrame *m_indicator;
+    QLabel *m_hint;
+    QPushButton *m_hintAnchor = nullptr;
+};
+
+class SettingsPages final : public QWidget
+{
+public:
+    SettingsPages(QStackedWidget &stack, SettingsSidebar &sidebar, QWidget *parent)
+        : QWidget(parent), m_stack(stack), m_sidebar(sidebar), m_heading(new QWidget(this)),
+          m_titleStrip(new QWidget(m_heading)), m_titles(new QVBoxLayout(m_titleStrip)), m_slide(this)
+    {
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(12);
+        m_heading->setObjectName(QStringLiteral("settingsHeadingViewport"));
+        m_heading->setFixedHeight(titleHeight);
+        m_titles->setContentsMargins(0, 0, 0, 0);
+        m_titles->setSpacing(0);
+        layout->addWidget(m_heading);
+        auto policy = m_stack.sizePolicy();
+        policy.setRetainSizeWhenHidden(true);
+        m_stack.setSizePolicy(policy);
+        layout->addWidget(&m_stack, 1);
+        m_slide.setObjectName(QStringLiteral("settingsPageMotion"));
+        m_slide.setEasingCurve(UiMotion::transitionCurve);
+        connect(&m_slide, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+            const qreal position = value.toReal();
+            const qreal start = m_slide.startValue().toReal();
+            m_progress = (position - start) / (m_slide.endValue().toReal() - start);
+            setPosition(position);
+        });
+        connect(&m_slide, &QVariantAnimation::finished, this, [this] { showActivePage(); });
+    }
+
+    void addPage(const QString &title, QWidget *content)
+    {
+        auto *heading = new QLabel(title, m_titleStrip);
+        heading->setObjectName(QStringLiteral("settingsPageTitle"));
+        heading->setFixedHeight(titleHeight);
+        m_titles->addWidget(heading);
+        m_stack.addWidget(content);
+        updateHeading();
+    }
+
+    void switchTo(int index)
+    {
+        const qreal start = m_position;
+        m_slide.stop();
+        const int time = UiMotion::duration(UiMotion::revealDuration
+                                          + qRound(qAbs(index - start) * UiMotion::controlDuration / 2.0));
+        if (!isVisible() || size().isEmpty() || time == 0 || qFuzzyCompare(start, qreal(index))) {
+            m_stack.setCurrentIndex(index);
+            showActivePage();
+            return;
+        }
+
+        // 快速切页时以当前淡入淡出的画面为起点，正文控件在过渡结束后恢复交互。
+        m_outgoing = bodySnapshot(m_incoming.isNull() ? m_stack.currentWidget() : nullptr);
+        m_stack.hide();
+        m_stack.setCurrentIndex(index);
+        m_incoming = bodySnapshot(m_stack.currentWidget());
+        m_progress = 0.0;
+        update();
+        QSignalBlocker blocker(&m_slide);
+        m_slide.setDuration(time);
+        m_slide.setStartValue(start);
+        m_slide.setEndValue(qreal(index));
+        m_slide.setCurrentTime(0);
+        blocker.unblock();
+        m_slide.start();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        if (!m_incoming.isNull()) {
+            QPainter painter(this);
+            paintBody(painter, m_stack.pos() + m_stack.contentsRect().topLeft());
+        }
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        updateHeading();
+        if (!m_incoming.isNull()) {
+            m_slide.stop();
+            showActivePage();
+        }
+    }
+
+private:
+    QPixmap bodySnapshot(QWidget *page) const
+    {
+        const QSize pageSize = m_stack.contentsRect().size();
+        const qreal dpr = devicePixelRatioF();
+        QPixmap snapshot(pageSize * dpr);
+        snapshot.setDevicePixelRatio(dpr);
+        snapshot.fill(Qt::transparent);
+        if (page) {
+            page->ensurePolished();
+            page->resize(pageSize);
+            page->layout()->activate();
+            page->render(&snapshot, QPoint(), QRegion(), QWidget::DrawChildren);
+        } else {
+            QPainter painter(&snapshot);
+            paintBody(painter, {});
+        }
+        return snapshot;
+    }
+
+    void paintBody(QPainter &painter, const QPoint &origin) const
+    {
+        if (m_progress < 0.5) {
+            painter.setOpacity(1.0 - 2.0 * m_progress);
+            painter.drawPixmap(origin, m_outgoing);
+        } else {
+            painter.setOpacity(2.0 * m_progress - 1.0);
+            painter.drawPixmap(origin, m_incoming);
+        }
+    }
+
+    void updateHeading()
+    {
+        m_titleStrip->setGeometry(0, -qRound(m_position * titleHeight), width(), m_stack.count() * titleHeight);
+    }
+
+    void setPosition(qreal position)
+    {
+        m_position = position;
+        m_sidebar.setPosition(position);
+        updateHeading();
+        update();
+    }
+
+    void showActivePage()
+    {
+        m_outgoing = {};
+        m_incoming = {};
+        setPosition(m_stack.currentIndex());
+        m_stack.show();
+    }
+
+    static constexpr int titleHeight = 36;
+    QStackedWidget &m_stack;
+    SettingsSidebar &m_sidebar;
+    QWidget *m_heading;
+    QWidget *m_titleStrip;
+    QVBoxLayout *m_titles;
+    QVariantAnimation m_slide;
+    QPixmap m_outgoing;
+    QPixmap m_incoming;
+    qreal m_position = 0.0;
+    qreal m_progress = 0.0;
+};
+
+class SettingsSwitch final : public QCheckBox
+{
+public:
+    explicit SettingsSwitch(QWidget *parent) : QCheckBox(parent), m_motion(this)
+    {
+        setFixedSize(46, 28);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover);
+        m_motion.setEasingCurve(UiMotion::revealCurve);
+        connect(&m_motion, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+            m_position = value.toReal();
+            update();
+        });
+        connect(this, &QCheckBox::toggled, this, [this](bool enabled) {
+            const qreal target = enabled ? 1.0 : 0.0;
+            const int time = UiMotion::duration(UiMotion::controlDuration);
+            m_motion.stop();
+            if (!isVisible() || time == 0) {
+                m_position = target;
+                update();
+                return;
+            }
+            QSignalBlocker blocker(&m_motion);
+            m_motion.setDuration(time);
+            m_motion.setStartValue(m_position);
+            m_motion.setEndValue(target);
+            m_motion.setCurrentTime(0);
+            blocker.unblock();
+            m_motion.start();
+        });
+    }
+
+protected:
+    bool hitButton(const QPoint &point) const override { return rect().contains(point); }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        const QRectF track = QRectF(rect()).adjusted(2, 4, -2, -4);
+        const qreal radius = track.height() / 2;
+        const auto colors = palette();
+        const auto accent = colors.color(QPalette::Link);
+        const qreal opacity = isEnabled() ? 1.0 : 0.55;
+        painter.setOpacity(opacity);
+        painter.setBrush(colors.color(QPalette::Mid));
+        painter.drawRoundedRect(track, radius, radius);
+        painter.setOpacity(opacity * m_position);
+        painter.setBrush(accent.lightness() > 150 ? accent.darker(150) : accent);
+        painter.drawRoundedRect(track, radius, radius);
+        painter.setOpacity(opacity);
+        if (underMouse() || hasFocus()) {
+            painter.setPen(QPen(accent, 1.5));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(track.adjusted(-1, -1, 1, 1), radius + 1, radius + 1);
+        }
+        const qreal thumbX = track.left() + radius + m_position * (track.width() - 2 * radius);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::white);
+        const qreal thumbRadius = isDown() ? 7.0 : 7.5;
+        painter.drawEllipse(QPointF(thumbX, track.center().y()), thumbRadius, thumbRadius);
+    }
+
+private:
+    QVariantAnimation m_motion;
+    qreal m_position = 0.0;
+};
+
+class SettingsToolIcon final : public QWidget
+{
+public:
+    SettingsToolIcon(ToolGlyph glyph, QWidget *parent) : QWidget(parent), m_glyph(glyph)
+    {
+        setFixedSize(toolIconSize, toolIconSize);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        toolIcon(m_glyph, palette().color(QPalette::WindowText)).paint(&painter, rect());
+    }
+
+private:
+    ToolGlyph m_glyph;
+};
 }
 
 QKeySequence defaultCaptureShortcut()
@@ -98,6 +479,7 @@ ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater
     setWindowModality(Qt::WindowModal);
     // 保持主窗口的原生激活状态，避免打开设置时亚克力背景闪变。
     setAttribute(Qt::WA_ShowWithoutActivating);
+    setAttribute(Qt::WA_AlwaysShowToolTips);
     setMinimumWidth(520);
 
     auto *layout = new QVBoxLayout(this);
@@ -112,36 +494,43 @@ ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater
     layout->addWidget(header);
 
     auto *body = new QHBoxLayout;
-    body->setSpacing(22);
-    auto *sidebar = new QVBoxLayout;
-    sidebar->setSpacing(6);
-    const auto addTab = [this, sidebar](Page page, const QString &text, const QString &name, ToolGlyph glyph) {
-        auto *button = new QPushButton(text, this);
-        button->setObjectName(name);
-        button->setProperty("settingsTab", true);
-        button->setMinimumWidth(122);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setAutoDefault(false);
-        button->setCheckable(true);
-        setThemedToolIcon(*button, glyph);
-        m_navigation->addButton(button, static_cast<int>(page));
-        sidebar->addWidget(button);
+    body->setSpacing(16);
+    auto *sidebar = new SettingsSidebar(this);
+    const auto addTab = [this, sidebar](Page page, const QString &title, const QString &name, ToolGlyph glyph) {
+        m_navigation->addButton(sidebar->addTab(title, name, glyph), static_cast<int>(page));
     };
     addTab(Page::Shortcuts, tr("按键设置"), QStringLiteral("settingsShortcuts"), ToolGlyph::Keyboard);
     addTab(Page::Appearance, tr("个性化"), QStringLiteral("settingsAppearance"), ToolGlyph::Appearance);
+    addTab(Page::Directories, tr("目录"), QStringLiteral("settingsDirectories"), ToolGlyph::Folder);
+    addTab(Page::CaptureToolbar, tr("截图工具栏"), QStringLiteral("settingsCaptureToolbar"), ToolGlyph::Settings);
     addTab(Page::About, tr("关于"), QStringLiteral("settingsAbout"), ToolGlyph::Info);
-    sidebar->addStretch();
-    body->addLayout(sidebar);
-    body->addWidget(m_pages, 1);
+    body->addWidget(sidebar);
+    auto *divider = new QFrame(this);
+    divider->setObjectName(QStringLiteral("settingsColumnDivider"));
+    divider->setFixedWidth(1);
+    body->addWidget(divider);
+
+    m_pages->setObjectName(QStringLiteral("settingsPages"));
+    auto *content = new SettingsPages(*m_pages, *sidebar, this);
+    body->addWidget(content, 1);
     layout->addLayout(body, 1);
 
-    m_pages->addWidget(createShortcutsPage(shortcut));
-    m_pages->addWidget(createAppearancePage());
-    m_pages->addWidget(createAboutPage(updater));
-    connect(m_navigation, &QButtonGroup::idToggled, m_pages, [this](int id, bool checked) {
-        if (checked) {
-            m_pages->setCurrentIndex(id);
+    const auto addPage = [this, content](Page page, QWidget *widget) {
+        content->addPage(m_navigation->button(static_cast<int>(page))->accessibleName(), widget);
+    };
+    addPage(Page::Shortcuts, createShortcutsPage(shortcut));
+    addPage(Page::Appearance, createAppearancePage());
+    addPage(Page::Directories, createDirectoriesPage());
+    addPage(Page::CaptureToolbar, createCaptureToolbarPage());
+    addPage(Page::About, createAboutPage(updater));
+    connect(m_navigation, &QButtonGroup::idToggled, this, [this, content](int id, bool checked) {
+        if (!checked) {
+            return;
         }
+        if (auto *focused = focusWidget(); isVisible() && focused && m_pages->isAncestorOf(focused)) {
+            m_navigation->button(id)->setFocus(Qt::OtherFocusReason);
+        }
+        content->switchTo(id);
     });
     setPage(Page::Shortcuts);
 
@@ -237,14 +626,9 @@ QWidget *ShortcutDialog::createAppearancePage()
     auto *startupRow = new QHBoxLayout;
     auto *startupTitle = settingsTitle(tr("开机自动启动"), page);
     startupRow->addWidget(startupTitle, 1);
-    auto *startup = new QPushButton(page);
+    auto *startup = new SettingsSwitch(page);
     startup->setObjectName(QStringLiteral("launchOnStartup"));
     startup->setAccessibleName(startupTitle->text());
-    startup->setProperty("glassButton", true);
-    startup->setProperty("appearanceOption", true);
-    startup->setMinimumWidth(72);
-    startup->setAutoDefault(false);
-    startup->setCheckable(true);
     startupRow->addWidget(startup);
     layout->addLayout(startupRow);
 
@@ -259,40 +643,89 @@ QWidget *ShortcutDialog::createAppearancePage()
     startupMessage->addWidget(startupError);
     layout->addLayout(startupMessage);
 
-    const auto showStartupState = [this, startup](bool enabled) {
-        startup->setChecked(enabled);
-        startup->setText(enabled ? tr("开启") : tr("关闭"));
-    };
-    showStartupState(LaunchOnStartup::isEnabled());
-    connect(startup, &QPushButton::clicked, this, [startupMessage, showStartupState](bool enabled) {
+    startup->setChecked(LaunchOnStartup::isEnabled());
+    connect(startup, &QCheckBox::clicked, this, [startup, startupMessage](bool enabled) {
         const bool saved = LaunchOnStartup::setEnabled(enabled);
-        showStartupState(saved ? enabled : LaunchOnStartup::isEnabled());
+        if (!saved) {
+            startup->setChecked(LaunchOnStartup::isEnabled());
+        }
         startupMessage->setCurrentIndex(saved ? 0 : 1);
     });
 #endif
 
-    layout->addSpacing(8);
+    layout->addStretch();
+    return page;
+}
+
+QWidget *ShortcutDialog::createDirectoriesPage()
+{
+    auto *page = new QWidget(m_pages);
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(10);
+
+    const auto directoryButton = [page](const QString &label, const QString &name, const QString &description) {
+        auto *button = new QPushButton(label, page);
+        button->setObjectName(name);
+        button->setAccessibleName(description);
+        button->setProperty("glassButton", true);
+        button->setAutoDefault(false);
+        return button;
+    };
     auto *directoryRow = new QHBoxLayout;
     directoryRow->addWidget(settingsTitle(tr("截图存储目录"), page), 1);
-    auto *chooseDirectory = new QPushButton(tr("选择目录"), page);
-    chooseDirectory->setObjectName(QStringLiteral("chooseScreenshotDirectory"));
-    chooseDirectory->setAccessibleName(tr("选择截图存储目录"));
-    chooseDirectory->setProperty("glassButton", true);
-    chooseDirectory->setAutoDefault(false);
+    auto *openDirectory = directoryButton(tr("打开目录"), QStringLiteral("openScreenshotDirectory"),
+                                          tr("打开截图存储目录"));
+    auto *chooseDirectory = directoryButton(tr("选择目录"), QStringLiteral("chooseScreenshotDirectory"),
+                                            tr("选择截图存储目录"));
+    directoryRow->addWidget(openDirectory);
     directoryRow->addWidget(chooseDirectory);
     layout->addLayout(directoryRow);
 
     auto *directoryPath = new DirectoryPathLabel(page);
     const auto placeholder = tr("尚未选择目录");
-    directoryPath->setPath(ScreenshotDirectory::configured(), placeholder);
+    const auto configuredPath = ScreenshotDirectory::configured();
+    directoryPath->setPath(configuredPath, placeholder);
+    openDirectory->setEnabled(!configuredPath.isEmpty());
     layout->addWidget(directoryPath);
+
+    layout->addSpacing(8);
+    auto *historyRow = new QHBoxLayout;
+    historyRow->addWidget(settingsTitle(tr("截图历史目录"), page), 1);
+    auto *openHistory = directoryButton(tr("打开目录"), QStringLiteral("openHistoryDirectory"),
+                                        tr("打开截图历史目录"));
+    historyRow->addWidget(openHistory);
+    layout->addLayout(historyRow);
+
+    const auto historyPath = ScreenshotDirectory::historyDirectory();
+    auto *historyPathLabel = new DirectoryPathLabel(page);
+    historyPathLabel->setPath(historyPath, tr("历史目录不可用"));
+    layout->addWidget(historyPathLabel);
+
     auto *directoryError = new QLabel(page);
     directoryError->setObjectName(QStringLiteral("settingsError"));
     directoryError->setWordWrap(true);
     directoryError->hide();
     layout->addWidget(directoryError);
 
-    connect(chooseDirectory, &QPushButton::clicked, this, [this, directoryPath, directoryError, placeholder] {
+    const auto openPath = [directoryError](const QString &path, const QString &error) {
+        if (!path.isEmpty() && QFileInfo(path).isDir() && QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+            directoryError->hide();
+            return;
+        }
+        directoryError->setText(error);
+        directoryError->show();
+    };
+    connect(openDirectory, &QPushButton::clicked, this, [this, openPath] {
+        openPath(ScreenshotDirectory::configured(), tr("无法打开截图存储目录，请重新选择目录。"));
+    });
+    connect(openHistory, &QPushButton::clicked, this, [this, openPath, historyPath] {
+        const bool ready = !historyPath.isEmpty() && QDir().mkpath(historyPath);
+        openPath(ready ? historyPath : QString(), tr("无法打开截图历史目录。"));
+    });
+
+    connect(chooseDirectory, &QPushButton::clicked, this,
+            [this, openDirectory, directoryPath, directoryError, placeholder] {
         const QPointer dialog(this);
         const auto choice = ScreenshotDirectory::chooseAndRemember(this);
         if (!dialog) {
@@ -303,11 +736,80 @@ QWidget *ShortcutDialog::createAppearancePage()
             directoryError->show();
         } else if (!choice.path.isEmpty()) {
             directoryPath->setPath(choice.path, placeholder);
+            openDirectory->setEnabled(true);
             directoryError->hide();
         }
     });
 
     layout->addStretch();
+    return page;
+}
+
+QWidget *ShortcutDialog::createCaptureToolbarPage()
+{
+    auto *page = new QWidget(m_pages);
+    page->setObjectName(QStringLiteral("settingsToolbarPage"));
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(8);
+
+    auto *scroll = new QScrollArea(page);
+    scroll->setObjectName(QStringLiteral("settingsToolbarOptions"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidgetResizable(true);
+    scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+    scroll->verticalScrollBar()->setStyleSheet(QString::fromUtf8(compactScrollBarStyle));
+    layout->addWidget(scroll, 1);
+
+    auto *rows = new QWidget;
+    auto *list = new QVBoxLayout(rows);
+    list->setContentsMargins(0, 0, 6, 0);
+    list->setSpacing(2);
+    scroll->setWidget(rows);
+    rows->setAutoFillBackground(false);
+    scroll->viewport()->setAutoFillBackground(false);
+
+    auto *error = new QLabel(tr("无法保存截图工具栏设置。"), page);
+    error->setObjectName(QStringLiteral("settingsError"));
+    error->setWordWrap(true);
+    error->hide();
+    layout->addWidget(error);
+
+    const auto visible = CaptureToolbarSettings::visibleTools();
+    const auto &items = CaptureToolbarSettings::items();
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto &item = items[i];
+        const auto tool = static_cast<CaptureToolbarSettings::Tool>(i);
+        auto *row = new QWidget(rows);
+        row->setMinimumHeight(38);
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(10);
+        rowLayout->addWidget(new SettingsToolIcon(item.glyph, row));
+        auto *label = new QLabel(item.label(), row);
+        rowLayout->addWidget(label, 1);
+        auto *toggle = new SettingsSwitch(row);
+        toggle->setObjectName(QLatin1String(item.id) + QStringLiteral("Switch"));
+        toggle->setAccessibleName(label->text());
+        toggle->setChecked(visible.contains(tool));
+        toggle->setEnabled(item.configurable);
+        rowLayout->addWidget(toggle);
+        if (item.configurable) {
+            connect(toggle, &QCheckBox::clicked, page, [tool, toggle, error](bool checked) {
+                const bool saved = CaptureToolbarSettings::setVisible(tool, checked);
+                if (!saved) {
+                    toggle->setChecked(!checked);
+                }
+                error->setVisible(!saved);
+            });
+        } else {
+            const auto fixed = tr("始终显示");
+            row->setToolTip(fixed);
+            toggle->setAccessibleDescription(fixed);
+        }
+        list->addWidget(row);
+    }
     return page;
 }
 

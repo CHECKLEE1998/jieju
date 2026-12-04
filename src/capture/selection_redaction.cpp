@@ -139,11 +139,11 @@ void SelectionOverlay::setRedactionMode(bool enabled)
     }
     m_mosaicButton->setChecked(enabled);
     const auto role = enabled ? QPalette::Link : QPalette::WindowText;
-    m_mosaicButton->setIcon(toolIcon(ToolGlyph::Mosaic, palette().color(role), SelectionToolbar::iconSize));
+    m_mosaicButton->setIcon(toolIcon(ToolGlyph::Mosaic, palette().color(role)));
     auto *pointer = m_annotationButtons->button(int(AnnotationTool::None));
     pointer->setChecked(!enabled && m_annotationTool == AnnotationTool::None);
     pointer->setIcon(toolIcon(ToolGlyph::Pointer, palette().color(
-        pointer->isChecked() ? QPalette::Link : QPalette::WindowText), SelectionToolbar::iconSize));
+        pointer->isChecked() ? QPalette::Link : QPalette::WindowText)));
     finishRedactionScanIfReady();
     updateRedactionControls();
 }

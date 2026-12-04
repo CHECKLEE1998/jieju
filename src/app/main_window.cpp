@@ -3,8 +3,10 @@
 #include "output/image_clipboard.h"
 #include "output/png_dialog.h"
 #include "output/png_files.h"
+#include "output/screenshot_directory.h"
 #include "ui/app_theme.h"
 #include "ui/image_preview.h"
+#include "ui/motion.h"
 #include "ui/release_notes_dialog.h"
 #include "settings/shortcut_dialog.h"
 #include "stitching/stitch_dialog.h"
@@ -27,8 +29,6 @@
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
-#include <QSignalBlocker>
-#include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -37,12 +37,6 @@
 
 namespace {
 constexpr auto shortcutSetting = "capture/shortcut";
-
-QString historyDirectory()
-{
-    const QString localData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    return localData.isEmpty() ? QString() : QDir(localData).filePath(QStringLiteral("history"));
-}
 
 QPushButton *makeButton(const QString &text, ToolGlyph glyph, QWidget *parent)
 {
@@ -79,7 +73,7 @@ void centerOnWindow(QWidget &dialog, const QWidget &window)
 
 MainWindow::MainWindow()
     : QWidget(nullptr, Qt::Window | Qt::FramelessWindowHint | Qt::CustomizeWindowHint),
-      m_history(historyDirectory())
+      m_history(ScreenshotDirectory::historyDirectory())
 {
     connect(&m_updater, &AppUpdater::installStarted, this, [this] {
         m_quitting = true;
@@ -146,7 +140,6 @@ MainWindow::MainWindow()
     auto *body = new QHBoxLayout;
     body->setSpacing(12);
     m_historyPanel = new HistoryPanel(m_history, this);
-    m_historyView = m_historyPanel->view();
     body->addWidget(m_historyPanel, 2);
 
     m_previewPanel = new QFrame(this);
@@ -202,6 +195,12 @@ MainWindow::MainWindow()
     actions->addWidget(saveButton);
     footer->addWidget(m_outputActions);
     m_outputActions->hide();
+
+    auto *batchDelete = makeButton(tr("批量删除"), ToolGlyph::Remove, this);
+    batchDelete->setObjectName(QStringLiteral("batchDeleteHistory"));
+    batchDelete->setToolTip(tr("删除所选截图"));
+    batchDelete->hide();
+    footer->addWidget(batchDelete);
     layout->addLayout(footer);
 
     connect(settingsButton, &QPushButton::clicked, this, [this] { openSettings(); });
@@ -210,8 +209,16 @@ MainWindow::MainWindow()
     connect(m_stitchButton, &QPushButton::clicked, this, [this] {
         stitchHistory(m_historyPanel->selectedEntries());
     });
-    connect(m_historyPanel, &HistoryPanel::stitchAvailabilityChanged, m_stitchButton, &QWidget::setVisible);
-    connect(m_historyPanel, &HistoryPanel::stitchAvailabilityChanged, this, &MainWindow::updateOutputActions);
+    connect(batchDelete, &QPushButton::clicked, m_historyPanel, &HistoryPanel::deleteSelectedEntries);
+    connect(m_historyPanel, &HistoryPanel::multiSelectionChanged, this, [this, batchDelete](bool available) {
+        m_stitchButton->setVisible(available);
+        const bool revealDelete = available && batchDelete->isHidden();
+        batchDelete->setVisible(available);
+        if (revealDelete) {
+            UiMotion::reveal(*batchDelete, UiMotion::revealDuration);
+        }
+        updateOutputActions();
+    });
 
     m_captureShortcut = new QShortcut(this);
     m_captureShortcut->setAutoRepeat(false);
@@ -221,7 +228,9 @@ MainWindow::MainWindow()
     connect(new QShortcut(QKeySequence::Save, this), &QShortcut::activated,
             this, &MainWindow::saveImage);
 
-    connect(&m_capture, &DesktopCapture::captured, this, &MainWindow::showCapture);
+    connect(&m_capture, &DesktopCapture::captured, this, [this](const QImage &image) { saveCapture(image); });
+    connect(&m_capture, &DesktopCapture::capturedAndContinue, this,
+            [this](const QImage &image) { saveCapture(image, true); });
     connect(&m_capture, &DesktopCapture::pinned, this, &MainWindow::pinCapture);
     connect(&m_capture, &DesktopCapture::cancelled, this, &MainWindow::returnFromCapture);
     connect(&m_capture, &DesktopCapture::savedToDirectory, this, [this](const QString &path) {
@@ -229,15 +238,22 @@ MainWindow::MainWindow()
         returnFromCapture();
     });
     connect(&m_capture, &DesktopCapture::failed, this, &MainWindow::restoreWindow);
-    connect(m_historyPanel, &HistoryPanel::currentEntryChanged, this, &MainWindow::loadHistoryEntry);
+    connect(m_historyPanel, &HistoryPanel::previewRequested, this, &MainWindow::loadHistoryEntry);
+    connect(&m_history, &QAbstractItemModel::rowsAboutToBeRemoved, this, [this](const QModelIndex &, int first, int last) {
+        if (m_previewEntry.isValid() && m_previewEntry.row() >= first && m_previewEntry.row() <= last) {
+            loadHistoryEntry({});
+        }
+    });
+    connect(&m_history, &CaptureHistory::entryPlacementChanged, this, [this] {
+        if (m_previewEntry.isValid() && m_historyPanel->view()->isRowHidden(m_previewEntry.row())) {
+            loadHistoryEntry({});
+        }
+    });
     connect(m_historyPanel, &HistoryPanel::pinRequested, this, &MainWindow::pinHistoryImage);
     connect(m_historyPanel, &HistoryPanel::actionFailed, this, [this](const QString &message) { setStatus(message); });
 
     setupTray();
     resize(590, 340);
-    if (m_history.rowCount() > 0) {
-        m_historyView->setCurrentIndex(m_history.index(0, 0));
-    }
     loadCaptureShortcut();
 }
 
@@ -255,8 +271,10 @@ void MainWindow::setupTray()
 {
     auto *menu = new QMenu(this);
     auto *open = menu->addAction(tr("打开%1").arg(windowTitle()));
+    auto *preferences = menu->addAction(tr("首选项"));
     auto *quit = menu->addAction(tr("退出"));
     connect(open, &QAction::triggered, this, &MainWindow::showHome);
+    connect(preferences, &QAction::triggered, this, [this] { openSettings(); });
     connect(quit, &QAction::triggered, this, [this] {
         m_quitting = true;
         QApplication::quit();
@@ -372,22 +390,32 @@ void MainWindow::returnFromCapture()
     showUpdateNotes();
 }
 
-void MainWindow::showCapture(const QImage &image)
+void MainWindow::saveCapture(const QImage &image, bool takeAnother)
 {
-    const QModelIndex saved = m_history.store(image);
-    {
-        QSignalBlocker blockSelection(m_historyView->selectionModel());
-        m_historyView->selectionModel()->setCurrentIndex(saved, QItemSelectionModel::ClearAndSelect);
-        if (saved.isValid()) {
-            m_historyView->scrollTo(saved);
+    if (m_history.store(image).isValid()) {
+        setStatus({});
+        if (takeAnother) {
+            // 等上一轮遮罩退出桌面合成后再抓取新画面。
+            QTimer::singleShot(50, this, [this] {
+                if (m_quitting || !m_capturing) {
+                    return;
+                }
+                if (QApplication::activeModalWidget()) {
+                    returnFromCapture();
+                    return;
+                }
+                m_capture.selectRegion();
+            });
         } else {
-            m_historyView->clearSelection();
+            returnFromCapture();
         }
+        return;
     }
-    m_stitchButton->hide();
-    m_previewEntry = saved;
+
+    m_historyPanel->view()->clearSelection();
+    m_previewEntry = QModelIndex{};
     setPreview(image);
-    restoreWindow(saved.isValid() ? QString() : tr("无法写入截图历史，可手动保存 PNG。"));
+    restoreWindow(tr("无法写入截图历史，可手动保存 PNG。"));
 }
 
 void MainWindow::stitchHistory(const QModelIndexList &entries)
@@ -416,7 +444,7 @@ void MainWindow::stitchHistory(const QModelIndexList &entries)
 
     StitchDialog dialog(images, this);
     if (dialog.exec() == QDialog::Accepted) {
-        showCapture(dialog.resultImage());
+        saveCapture(dialog.resultImage());
     }
 }
 
@@ -453,13 +481,21 @@ void MainWindow::setPreview(const QImage &image)
         move(qBound(available.left(), x(), qMax(available.left(), available.right() - width() + 1)),
              qBound(available.top(), y(), qMax(available.top(), available.bottom() - height() + 1)));
     }
+    if (!image.isNull()) {
+        UiMotion::reveal(*m_previewPanel, expand ? UiMotion::transitionDuration : UiMotion::revealDuration);
+    }
 }
 
 void MainWindow::updateOutputActions()
 {
     const bool hasPreview = !m_preview->image().isNull();
     m_copyButton->setVisible(hasPreview);
-    m_outputActions->setVisible(hasPreview || m_historyPanel->selectedEntries().size() >= 2);
+    const bool showActions = hasPreview || m_historyPanel->selectedEntries().size() >= 2;
+    const bool revealActions = showActions && m_outputActions->isHidden();
+    m_outputActions->setVisible(showActions);
+    if (revealActions) {
+        UiMotion::reveal(*m_outputActions, UiMotion::revealDuration);
+    }
 }
 
 void MainWindow::pinCapture(const QImage &image, const QRect &geometry)
@@ -485,6 +521,17 @@ void MainWindow::pinHistoryImage(const QImage &image)
 
 void MainWindow::openSettings(bool showAbout)
 {
+    if (m_capturing || m_quitting) {
+        return;
+    }
+    if (auto *modal = QApplication::activeModalWidget()) {
+        modal->raise();
+        modal->activateWindow();
+        return;
+    }
+    if (!isVisible() || isMinimized()) {
+        showHome();
+    }
     ShortcutDialog dialog(m_captureShortcut->key(), m_updater,
                           [this](const QKeySequence &key) { return saveCaptureShortcut(key); }, this);
     if (showAbout) {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Jieju VERSION 1.1.1 LANGUAGES CXX)
+project(Jieju VERSION 1.2.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
@@ -26,6 +26,7 @@ set(redaction_detection_sources
 )
 
 set(selection_sources
+    src/capture/capture_toolbar_settings.cpp
     src/capture/selection_overlay.cpp
     src/capture/selection_edit.cpp
     src/capture/selection_quick_save.cpp
@@ -63,6 +64,8 @@ qt_add_executable(Jieju WIN32
     ${selection_sources}
     src/history/capture_history.cpp
     src/history/history_panel.cpp
+    src/history/history_list.cpp
+    src/history/history_group_tabs.cpp
     src/pins/pinned_image.cpp
     src/pins/pinned_images.cpp
     ${settings_sources}
@@ -126,6 +129,7 @@ if(BUILD_TESTING)
 
     qt_add_executable(shortcut_dialog_test
         tests/shortcut_dialog_test.cpp
+        src/capture/capture_toolbar_settings.cpp
         ${settings_sources}
         ${update_sources}
         src/output/screenshot_directory.cpp
@@ -177,6 +181,8 @@ if(BUILD_TESTING)
         tests/history_panel_test.cpp
         src/history/capture_history.cpp
         src/history/history_panel.cpp
+        src/history/history_list.cpp
+        src/history/history_group_tabs.cpp
         src/ui/tool_icons.cpp
     )
     target_include_directories(history_panel_test PRIVATE src)

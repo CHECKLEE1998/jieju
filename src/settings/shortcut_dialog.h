@@ -19,7 +19,7 @@ class ShortcutDialog final : public QDialog
     Q_OBJECT
 
 public:
-    enum class Page { Shortcuts, Appearance, About };
+    enum class Page { Shortcuts, Appearance, Directories, CaptureToolbar, About };
 
     ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater,
                    std::function<QString(const QKeySequence &)> saveShortcut,
@@ -35,6 +35,8 @@ protected:
 private:
     QWidget *createShortcutsPage(const QKeySequence &shortcut);
     QWidget *createAppearancePage();
+    QWidget *createDirectoriesPage();
+    QWidget *createCaptureToolbarPage();
     QWidget *createAboutPage(AppUpdater &updater);
 
     QButtonGroup *m_navigation;

@@ -1,9 +1,13 @@
 #include "ui/app_theme.h"
+#include "ui/tool_icons.h"
 
 #include <QApplication>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QFontMetrics>
 #include <QFrame>
 #include <QPalette>
+#include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -32,7 +36,9 @@ class AppThemeTest final : public QObject
 
 private slots:
     void initTestCase();
-    void usesProportionalInterfaceFont();
+    void prefersCascadiaMonoWithSansFallback();
+    void usesConsistentToolIconSize();
+    void refreshPreservesCustomToolIconSize();
     void changesOpenWidgetsAndSavesPreference();
     void keepsTheAcrylicBackgroundSlightlyTransparent_data();
     void keepsTheAcrylicBackgroundSlightlyTransparent();
@@ -51,10 +57,36 @@ void AppThemeTest::initTestCase()
     applyAppTheme(*qApp);
 }
 
-void AppThemeTest::usesProportionalInterfaceFont()
+void AppThemeTest::prefersCascadiaMonoWithSansFallback()
 {
-    const QFontMetrics metrics(qApp->font());
-    QVERIFY(metrics.horizontalAdvance(QStringLiteral("WWWW")) > metrics.horizontalAdvance(QStringLiteral("iiii")));
+    const auto families = qApp->font().families();
+    QCOMPARE(families.value(0), QStringLiteral("Cascadia Mono"));
+    QVERIFY(families.contains(QStringLiteral("SF Pro Text")));
+    if (QFontDatabase::families().contains(QStringLiteral("Cascadia Mono"), Qt::CaseInsensitive)) {
+        QCOMPARE(QFontInfo(qApp->font()).family(), QStringLiteral("Cascadia Mono"));
+    } else {
+        const QFontMetrics metrics(qApp->font());
+        QVERIFY(metrics.horizontalAdvance(QStringLiteral("WWWW")) > metrics.horizontalAdvance(QStringLiteral("iiii")));
+    }
+}
+
+void AppThemeTest::usesConsistentToolIconSize()
+{
+    for (const auto glyph : {ToolGlyph::Grip, ToolGlyph::Settings, ToolGlyph::Cancel}) {
+        QPushButton button;
+        setThemedToolIcon(button, glyph);
+        QCOMPARE(button.iconSize(), QSize(24, 24));
+        QCOMPARE(button.icon().actualSize(QSize(24, 24)), QSize(24, 24));
+    }
+}
+
+void AppThemeTest::refreshPreservesCustomToolIconSize()
+{
+    QPushButton button;
+    setThemedToolIcon(button, ToolGlyph::Cancel, 20);
+    QCOMPARE(button.iconSize(), QSize(20, 20));
+    refreshThemedToolIcons();
+    QCOMPARE(button.iconSize(), QSize(20, 20));
 }
 
 void AppThemeTest::changesOpenWidgetsAndSavesPreference()
