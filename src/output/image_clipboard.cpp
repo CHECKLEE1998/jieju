@@ -35,9 +35,10 @@ bool copyImageToClipboard(const QImage &image, const QFileInfo &source)
 
     if (!path.isEmpty()) {
         const auto cutoff = QDateTime::currentDateTime().addSecs(-600);
-        const auto files = directory.entryInfoList({QStringLiteral("JieJu-*.png")}, QDir::Files | QDir::NoSymLinks);
+        const auto files = directory.entryInfoList({QStringLiteral("*.png")}, QDir::Files | QDir::NoSymLinks);
         for (const auto &file : files) {
-            if (file.absoluteFilePath() != path && qMax(file.birthTime(), file.lastModified()) < cutoff) {
+            if (file.absoluteFilePath() != path && PngFiles::isGeneratedName(file.fileName())
+                && qMax(file.birthTime(), file.lastModified()) < cutoff) {
                 QFile::remove(file.absoluteFilePath());
             }
         }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Jieju VERSION 1.2.0 LANGUAGES CXX)
+project(Jieju VERSION 1.3.0 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
@@ -34,6 +34,7 @@ set(selection_sources
     src/capture/selection_size_editor.cpp
     src/capture/selection_toolbar.cpp
     src/capture/color_bubble.cpp
+    src/capture/color_palette_panel.cpp
     src/capture/annotation_layer.cpp
     src/capture/annotation_options.cpp
     src/capture/offline_ocr.cpp
@@ -78,10 +79,14 @@ qt_add_executable(Jieju WIN32
 )
 target_link_libraries(Jieju PRIVATE capture_region png_output Qt6::Widgets Qt6::Network)
 target_compile_definitions(Jieju PRIVATE JIEJU_VERSION="${PROJECT_VERSION}")
+set(github_branding_assets
+    assets/branding/GitHub_Invertocat_Black.png
+    assets/branding/GitHub_Invertocat_White.png
+)
 qt_add_resources(Jieju "branding"
     PREFIX "/branding"
     BASE assets/branding
-    FILES assets/branding/logo.png
+    FILES assets/branding/logo.png ${github_branding_assets}
 )
 if(WIN32)
     enable_language(RC)
@@ -139,7 +144,12 @@ if(BUILD_TESTING)
     )
     target_include_directories(shortcut_dialog_test PRIVATE src)
     target_compile_features(shortcut_dialog_test PRIVATE cxx_std_17)
-    target_link_libraries(shortcut_dialog_test PRIVATE Qt6::Widgets Qt6::Network Qt6::Test)
+    target_link_libraries(shortcut_dialog_test PRIVATE png_output Qt6::Widgets Qt6::Network Qt6::Test)
+    qt_add_resources(shortcut_dialog_test "shortcut_dialog_branding"
+        PREFIX "/branding"
+        BASE assets/branding
+        FILES ${github_branding_assets}
+    )
     if(WIN32)
         target_link_libraries(shortcut_dialog_test PRIVATE dwmapi user32 advapi32)
     endif()
@@ -170,6 +180,10 @@ if(BUILD_TESTING)
     target_compile_features(capture_history_test PRIVATE cxx_std_17)
     target_link_libraries(capture_history_test PRIVATE png_output Qt6::Test)
     add_test(NAME capture_history_test COMMAND capture_history_test -platform offscreen -o -,txt)
+
+    qt_add_executable(png_files_test tests/png_files_test.cpp)
+    target_link_libraries(png_files_test PRIVATE png_output Qt6::Test)
+    add_test(NAME png_files_test COMMAND png_files_test -o -,txt)
 
     qt_add_executable(scroll_stitcher_test tests/scroll_stitcher_test.cpp src/capture/scroll_stitcher.cpp)
     target_include_directories(scroll_stitcher_test PRIVATE src)

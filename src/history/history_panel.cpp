@@ -1,5 +1,6 @@
 #include "history_panel.h"
 #include "history_group_tabs.h"
+#include "history_group_name.h"
 #include "history_list.h"
 #include "capture_history.h"
 #include "ui/motion.h"
@@ -24,6 +25,7 @@
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QStackedLayout>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -48,6 +50,14 @@ public:
         setObjectName(QStringLiteral("historyHelp"));
         setupHistoryIcon(*this, ToolGlyph::Help, HistoryPanel::tr("截图历史操作说明"));
         setFocusPolicy(Qt::TabFocus);
+        m_hoverDelay.setSingleShot(true);
+        m_hoverDelay.setTimerType(Qt::PreciseTimer);
+        m_hoverDelay.setInterval(1000);
+        connect(&m_hoverDelay, &QTimer::timeout, this, [this] {
+            if (isVisible()) {
+                showHelp();
+            }
+        });
 
         m_popup->setObjectName(QStringLiteral("historyHelpPopup"));
         m_popup->setAttribute(Qt::WA_TranslucentBackground);
@@ -63,16 +73,17 @@ public:
         heading->setObjectName(QStringLiteral("historyHelpTitle"));
         layout->addWidget(heading);
         const QString selection = HistoryPanel::tr("按住 Alt 点击，或拖动框选多张。");
-        const QString entries = HistoryPanel::tr("拖动截图左侧手柄可以排序。拖到分组标签可移动截图。");
+        const QString names = HistoryPanel::tr("双击截图名称、右键选择「重命名」，或按 F2 改名。");
+        const QString entries = HistoryPanel::tr("拖动一张截图的左侧手柄可以排序。拖到分组标签可移动单张或已选中的多张截图。");
         const QString groups = HistoryPanel::tr("拖动分组标签可以排序，双击名称可重命名，点击标签右侧的叉可删除分组。");
-        for (const auto &text : {selection, entries, groups}) {
+        for (const auto &text : {selection, names, entries, groups}) {
             auto *label = new QLabel(text, surface);
             label->setObjectName(QStringLiteral("historyHelpText"));
             label->setTextFormat(Qt::PlainText);
             label->setWordWrap(true);
             layout->addWidget(label);
         }
-        setAccessibleDescription(selection + u'\n' + entries + u'\n' + groups);
+        setAccessibleDescription(QStringList{selection, names, entries, groups}.join(u'\n'));
         popupLayout->addWidget(surface);
     }
 
@@ -80,12 +91,15 @@ protected:
     void enterEvent(QEnterEvent *event) override
     {
         QPushButton::enterEvent(event);
-        showHelp();
+        if (!m_popup->isVisible()) {
+            m_hoverDelay.start();
+        }
     }
 
     void leaveEvent(QEvent *event) override
     {
         QPushButton::leaveEvent(event);
+        m_hoverDelay.stop();
         m_popup->hide();
     }
 
@@ -93,6 +107,7 @@ protected:
     {
         QPushButton::focusInEvent(event);
         if (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason) {
+            m_hoverDelay.stop();
             showHelp();
         }
     }
@@ -105,6 +120,7 @@ protected:
 
     void hideEvent(QHideEvent *event) override
     {
+        m_hoverDelay.stop();
         m_popup->hide();
         QPushButton::hideEvent(event);
     }
@@ -129,6 +145,7 @@ private:
     }
 
     QFrame *m_popup;
+    QTimer m_hoverDelay;
 };
 
 class HistoryCard final : public QFrame
@@ -229,18 +246,16 @@ HistoryPanel::HistoryPanel(CaptureHistory &history, QWidget *parent)
 
     auto *historyList = static_cast<HistoryList *>(m_view);
     connect(historyList, &HistoryList::previewRequested, this, &HistoryPanel::previewRequested);
+    connect(historyList, &HistoryList::entryRenameFailed, this, [this] {
+        emit actionFailed(tr("无法保存截图名称。"));
+    });
     m_tabs->setEntryDragSource(m_view);
     connect(m_tabs, &HistoryGroupTabs::groupMoved, this, &HistoryPanel::moveGroup);
     connect(m_tabs, &HistoryGroupTabs::groupRenameRequested, this, &HistoryPanel::renameGroup);
     connect(m_tabs, &HistoryGroupTabs::groupDeleteRequested, this, &HistoryPanel::removeGroup);
-    connect(m_tabs, &HistoryGroupTabs::entryDropped, this, [this, historyList](const QString &group) {
-        const auto entry = historyList->draggedEntry();
-        if (entry.isValid() && m_history.group(entry) != group) {
-            moveEntry(entry, group, {});
-        }
-    });
+    connect(m_tabs, &HistoryGroupTabs::entryDropped, this, &HistoryPanel::placeDraggedEntries);
     historyList->reorder = [this, historyList](const QModelIndex &before) {
-        const auto entry = historyList->draggedEntry();
+        const QModelIndex entry = historyList->draggedEntries().value(0);
         if (showingAll()) {
             if (entry.isValid() && !m_history.reorderEntry(entry, before)) {
                 emit actionFailed(tr("无法调整这张截图的顺序。"));
@@ -382,6 +397,10 @@ void HistoryPanel::addGroup()
     name->setObjectName(QStringLiteral("newHistoryGroupName"));
     name->setMinimumHeight(40);
     name->setAccessibleName(tr("分组名称"));
+    const auto lengthHint = tr("最多 %1 个字符").arg(HistoryGroupName::maximumLength);
+    name->setPlaceholderText(lengthHint);
+    name->setAccessibleDescription(lengthHint);
+    name->setValidator(new HistoryGroupName::Validator(name));
     auto *label = new QLabel(tr("分组名称"), &dialog);
     label->setObjectName(QStringLiteral("newHistoryGroupLabel"));
     label->setBuddy(name);
@@ -399,8 +418,8 @@ void HistoryPanel::addGroup()
     create->setDefault(true);
     create->setEnabled(false);
     layout->addWidget(buttons);
-    connect(name, &QLineEdit::textChanged, &dialog, [create, error](const QString &value) {
-        create->setEnabled(!value.trimmed().isEmpty());
+    connect(name, &QLineEdit::textChanged, &dialog, [create, error, name] {
+        create->setEnabled(name->hasAcceptableInput());
         error->hide();
     });
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -421,7 +440,8 @@ void HistoryPanel::addGroup()
 void HistoryPanel::renameGroup(const QString &name, const QString &replacement)
 {
     if (!m_history.renameGroup(name, replacement)) {
-        emit actionFailed(tr("无法重命名分组。请使用一个不同的名称。"));
+        emit actionFailed(tr("无法重命名分组。请输入不重复且不超过 %1 个字符的名称。")
+                              .arg(HistoryGroupName::maximumLength));
     }
 }
 
@@ -453,6 +473,43 @@ void HistoryPanel::moveEntry(const QModelIndex &entry, const QString &group, con
     if (entry.isValid() && entry != before && !m_history.moveEntry(entry, group, before)) {
         emit actionFailed(tr("无法移动这张截图。"));
     }
+}
+
+void HistoryPanel::placeDraggedEntries(const QString &group)
+{
+    const auto moving = static_cast<HistoryList *>(m_view)->draggedEntries();
+    if (moving.isEmpty()) {
+        return;
+    }
+
+    QModelIndexList entries;
+    entries.reserve(moving.size());
+    for (const auto &entry : moving) {
+        entries.append(entry);
+    }
+    auto *selection = m_view->selectionModel();
+    const bool restoreSelection = selection->isSelected(entries.first());
+    if (!m_history.moveEntries(entries, group)) {
+        emit actionFailed(tr("无法移动所选截图。"));
+        return;
+    }
+
+    for (int tab = HistoryGroupTabs::ungroupedTab; tab < m_tabs->count(); ++tab) {
+        if (m_tabs->tabData(tab).toString() == group) {
+            m_tabs->setCurrentIndex(tab);
+            break;
+        }
+    }
+
+    if (restoreSelection) {
+        QItemSelection movedSelection;
+        for (const auto &entry : moving) {
+            movedSelection.select(entry, entry);
+        }
+        selection->setCurrentIndex(moving.first(), QItemSelectionModel::NoUpdate);
+        selection->select(movedSelection, QItemSelectionModel::ClearAndSelect);
+    }
+    m_view->scrollTo(moving.first());
 }
 
 void HistoryPanel::refreshSelection()

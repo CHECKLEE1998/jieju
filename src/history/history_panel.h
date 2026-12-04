@@ -35,6 +35,7 @@ private:
     void removeGroup(const QString &name);
     void moveGroup(const QString &name, qsizetype destination);
     void moveEntry(const QModelIndex &entry, const QString &group, const QModelIndex &before);
+    void placeDraggedEntries(const QString &group);
     QString activeGroup() const;
     bool showingAll() const;
     void refreshSelection();

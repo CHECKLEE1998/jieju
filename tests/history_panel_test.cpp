@@ -1,12 +1,17 @@
 #include "history/capture_history.h"
+#include "history/history_group_tabs.h"
 #include "history/history_panel.h"
 
+#include <QContextMenuEvent>
+#include <QDialog>
 #include <QDrag>
+#include <QElapsedTimer>
 #include <QEnterEvent>
 #include <QFocusEvent>
 #include <QGraphicsOpacityEffect>
 #include <QItemSelectionModel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QListView>
 #include <QMimeData>
@@ -49,6 +54,8 @@ class HistoryPanelTest : public QObject
 
 private slots:
     void altClickTogglesEntries();
+    void blankClickClearsCurrentSelectionAndPreview();
+    void blankDragReturningToStartKeepsPreview();
     void dragSelectsRows_data();
     void dragSelectsRows();
     void dragReturningToStartDoesNotPreview();
@@ -66,6 +73,11 @@ private slots:
     void gripClickDoesNotSelectTheRow();
     void gripMovementStartsDragWithoutSelecting();
     void overflowLabelScrollsOnlyWhileHovered();
+    void scrollingNameFadesOnlyOnClippedSides();
+    void editsScreenshotNameWithoutRenamingFile();
+    void renamesScreenshotFromItsContextMenu();
+    void rejectsLongGroupNamesInTheForm();
+    void draggingSelectedGripIncludesAllSelectedRows();
 };
 
 void HistoryPanelTest::altClickTogglesEntries()
@@ -102,6 +114,63 @@ void HistoryPanelTest::altClickTogglesEntries()
     altClick(bottom);
     QVERIFY(panel.selectedEntries().isEmpty());
     QCOMPARE(stitch.last().at(0).toBool(), false);
+    QVERIFY(preview.isEmpty());
+}
+
+void HistoryPanelTest::blankClickClearsCurrentSelectionAndPreview()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    QVERIFY(populate(history, 3));
+    HistoryPanel panel(history);
+    panel.resize(320, 400);
+    panel.show();
+    auto *view = panel.view();
+    auto *viewport = view->viewport();
+    const auto first = history.index(0, 0);
+    const auto last = history.index(2, 0);
+    const QPoint blank(viewport->width() / 2, viewport->height() - 10);
+    QVERIFY(!view->indexAt(blank).isValid());
+
+    QSignalSpy preview(&panel, &HistoryPanel::previewRequested);
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, view->visualRect(first).center());
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::AltModifier, view->visualRect(last).center());
+    QCOMPARE(preview.size(), 1);
+    QCOMPARE(preview.first().at(0).value<QModelIndex>(), first);
+    QCOMPARE(panel.selectedEntries().size(), 2);
+    QVERIFY(view->currentIndex().isValid());
+
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, blank);
+    QVERIFY(panel.selectedEntries().isEmpty());
+    QVERIFY(!view->currentIndex().isValid());
+    QCOMPARE(preview.size(), 2);
+    QVERIFY(!preview.last().at(0).value<QModelIndex>().isValid());
+
+    QTest::mouseClick(viewport, Qt::LeftButton, Qt::AltModifier, blank);
+    QCOMPARE(preview.size(), 2);
+}
+
+void HistoryPanelTest::blankDragReturningToStartKeepsPreview()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    QVERIFY(populate(history, 3));
+    HistoryPanel panel(history);
+    panel.resize(320, 400);
+    panel.show();
+    auto *view = panel.view();
+    auto *viewport = view->viewport();
+    const QPoint blank(viewport->width() / 2, viewport->height() - 10);
+    const QPoint row = view->visualRect(history.index(0, 0)).center();
+    QVERIFY(!view->indexAt(blank).isValid());
+
+    QSignalSpy preview(&panel, &HistoryPanel::previewRequested);
+    QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, blank);
+    movePointer(viewport, row, Qt::LeftButton);
+    movePointer(viewport, blank, Qt::LeftButton);
+    QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, blank);
     QVERIFY(preview.isEmpty());
 }
 
@@ -402,10 +471,33 @@ void HistoryPanelTest::showsHistoryHelpOnHover()
 
     const QPoint center = help->rect().center();
     QEnterEvent enter(center, help->mapTo(&panel, center), help->mapToGlobal(center));
-    QApplication::sendEvent(help, &enter);
-    QVERIFY(popup->isVisible());
     QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(help, &enter);
+    QVERIFY(!popup->isVisible());
+    QTest::qWait(200);
     QApplication::sendEvent(help, &leave);
+    QTest::qWait(1000);
+    QVERIFY(!popup->isVisible());
+
+    QElapsedTimer held;
+    held.start();
+    QApplication::sendEvent(help, &enter);
+    QTRY_VERIFY_WITH_TIMEOUT(popup->isVisible(), 2000);
+    QVERIFY(held.elapsed() >= 1000);
+    QApplication::sendEvent(help, &leave);
+    QVERIFY(!popup->isVisible());
+
+    QApplication::sendEvent(help, &enter);
+    panel.hide();
+    panel.show();
+    QTest::qWait(1050);
+    QVERIFY(!popup->isVisible());
+
+    QFocusEvent keyboardFocus(QEvent::FocusIn, Qt::TabFocusReason);
+    QApplication::sendEvent(help, &keyboardFocus);
+    QVERIFY(popup->isVisible());
+    QFocusEvent focusOut(QEvent::FocusOut, Qt::TabFocusReason);
+    QApplication::sendEvent(help, &focusOut);
     QVERIFY(!popup->isVisible());
 }
 
@@ -543,6 +635,66 @@ void HistoryPanelTest::overflowLabelScrollsOnlyWhileHovered()
     QCOMPARE(scroll->state(), QAbstractAnimation::Stopped);
 }
 
+void HistoryPanelTest::scrollingNameFadesOnlyOnClippedSides()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    QVERIFY(populate(history, 2));
+    const auto entry = history.index(0, 0);
+    QVERIFY(history.setData(entry, QString(36, QChar(0x2588)), Qt::EditRole));
+
+    HistoryPanel panel(history);
+    panel.resize(355, 290);
+    panel.show();
+    auto *view = panel.view();
+    QFont font(QStringLiteral("Consolas"));
+    font.setPixelSize(22);
+    view->setFont(font);
+    auto colors = view->palette();
+    colors.setColor(QPalette::Text, Qt::red);
+    colors.setColor(QPalette::HighlightedText, Qt::red);
+    view->setPalette(colors);
+    auto *viewport = view->viewport();
+    auto *scroll = panel.findChild<QVariantAnimation *>(QStringLiteral("historyLabelScroll"));
+    QVERIFY(scroll);
+    const QRect row = view->visualRect(entry);
+    movePointer(viewport, row.center());
+    QTRY_COMPARE(scroll->state(), QAbstractAnimation::Running);
+
+    constexpr int dpr = 2;
+    const auto columns = [&](int time) {
+        scroll->setCurrentTime(time);
+        QImage image(viewport->size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::transparent);
+        viewport->render(&image, {}, {}, QWidget::DrawWindowBackground);
+        QList<int> ink(image.width(), 0);
+        for (int y = dpr * row.top(); y < dpr * (row.bottom() + 1); ++y) {
+            const auto *pixels = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                ink[x] = qMax(ink.at(x), qRed(pixels[x]) - qGreen(pixels[x]));
+            }
+        }
+        return ink;
+    };
+    const auto start = columns(0);
+    const auto end = columns(scroll->duration() / 2);
+    const auto firstInk = std::find_if(start.cbegin(), start.cend(), [](int value) { return value > 0; });
+    const auto lastInk = std::find_if(end.crbegin(), end.crend(), [](int value) { return value > 0; });
+    QVERIFY(firstInk != start.cend());
+    QVERIFY(lastInk != end.crend());
+    const int left = int(firstInk - start.cbegin());
+    const int right = int(end.size() - 1 - (lastInk - end.crbegin()));
+    constexpr int band = 8 * dpr;
+    QVERIFY(right - left > 2 * band);
+    const auto peakInk = [](const QList<int> &samples, int from, int to) {
+        return *std::max_element(samples.cbegin() + from, samples.cbegin() + to);
+    };
+    QVERIFY(peakInk(start, left, left + band) > 1.25 * peakInk(end, left, left + band));
+    QVERIFY(peakInk(end, right - band + 1, right + 1) > 1.25 * peakInk(start, right - band + 1, right + 1));
+}
+
 void HistoryPanelTest::preservesSelectionWhenReorderingOtherEntries()
 {
     QTemporaryDir temporary;
@@ -558,6 +710,206 @@ void HistoryPanelTest::preservesSelectionWhenReorderingOtherEntries()
     QCOMPARE(panel.selectedEntries().size(), 1);
     QCOMPARE(history.file(panel.selectedEntries().value(0)), selected);
     QCOMPARE(history.file(panel.view()->currentIndex()), selected);
+}
+
+void HistoryPanelTest::editsScreenshotNameWithoutRenamingFile()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    QVERIFY(populate(history, 2));
+    HistoryPanel panel(history);
+    panel.resize(400, 330);
+    panel.show();
+    auto *view = panel.view();
+    const auto entry = history.index(0, 0);
+    const auto originalFile = history.file(entry);
+    view->setCurrentIndex(entry);
+    view->setFocus();
+    QTRY_VERIFY(panel.isActiveWindow() && view->hasFocus());
+    QSignalSpy preview(&panel, &HistoryPanel::previewRequested);
+    QTest::keyClick(view, Qt::Key_F2);
+    auto *editor = view->findChild<QLineEdit *>(QStringLiteral("historyEntryNameEditor"));
+    QVERIFY(editor && editor->isVisible());
+    editor->setText(QStringLiteral("  会议截图  "));
+    auto *add = panel.findChild<QPushButton *>(QStringLiteral("addHistoryGroup"));
+    QVERIFY(add);
+    add->setFocus();
+    QTRY_COMPARE(entry.data().toString(), QStringLiteral("会议截图"));
+    QCOMPARE(history.file(entry), originalFile);
+    QVERIFY(originalFile.exists());
+    QVERIFY(preview.isEmpty());
+
+    const CaptureHistory reloaded(directory.path());
+    QCOMPARE(reloaded.index(0, 0).data().toString(), QStringLiteral("会议截图"));
+    QCOMPARE(reloaded.file(reloaded.index(0, 0)), originalFile);
+
+    QTRY_VERIFY(!view->findChild<QLineEdit *>(QStringLiteral("historyEntryNameEditor")));
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->visualRect(entry).center());
+    editor = view->findChild<QLineEdit *>(QStringLiteral("historyEntryNameEditor"));
+    QVERIFY(editor && editor->isVisible());
+    editor->setText(QStringLiteral("取消这次编辑"));
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QTRY_VERIFY(!view->findChild<QLineEdit *>(QStringLiteral("historyEntryNameEditor")));
+    QCOMPARE(entry.data().toString(), QStringLiteral("会议截图"));
+    QVERIFY(preview.isEmpty());
+}
+
+void HistoryPanelTest::renamesScreenshotFromItsContextMenu()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    QVERIFY(populate(history, 3));
+    HistoryPanel panel(history);
+    panel.resize(400, 330);
+    panel.show();
+    auto *view = panel.view();
+    view->setFocus();
+    QTRY_VERIFY(panel.isActiveWindow() && view->hasFocus());
+    const auto other = history.index(0, 0);
+    const auto target = history.index(1, 0);
+    view->setCurrentIndex(other);
+    QSignalSpy preview(&panel, &HistoryPanel::previewRequested);
+
+    bool choseRename = false;
+    QModelIndexList selectedWhileOpen;
+    QTimer::singleShot(0, &panel, [&] {
+        auto *popup = QApplication::activePopupWidget();
+        auto *menu = qobject_cast<QMenu *>(popup);
+        selectedWhileOpen = panel.selectedEntries();
+        if (menu && menu->objectName() == QStringLiteral("historyEntryMenu") && menu->actions().size() == 1
+            && menu->actions().first()->text() == QStringLiteral("重命名")) {
+            auto *rename = menu->actions().first();
+            QSignalSpy chosen(rename, &QAction::triggered);
+            const auto item = menu->actionGeometry(rename).center();
+            movePointer(menu, item);
+            QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, item);
+            choseRename = chosen.count() == 1;
+        }
+        if (popup && popup->isVisible()) {
+            popup->close();
+        }
+    });
+    const auto point = view->visualRect(target).center();
+    QContextMenuEvent context(QContextMenuEvent::Mouse, point, view->viewport()->mapToGlobal(point));
+    QApplication::sendEvent(view->viewport(), &context);
+    QVERIFY(choseRename);
+    QCOMPARE(selectedWhileOpen, QModelIndexList{other});
+    QTRY_COMPARE_WITH_TIMEOUT(view->currentIndex(), target, 1000);
+    QLineEdit *editor = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((editor = view->findChild<QLineEdit *>(QStringLiteral("historyEntryNameEditor")))
+                             && editor->isVisible(), 1000);
+    QCOMPARE(editor->text(), target.data().toString());
+    editor->setText(QStringLiteral("右键改名"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTRY_COMPARE(target.data().toString(), QStringLiteral("右键改名"));
+    QVERIFY(preview.isEmpty());
+}
+
+void HistoryPanelTest::rejectsLongGroupNamesInTheForm()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    HistoryPanel panel(history);
+    panel.show();
+    auto *add = panel.findChild<QPushButton *>(QStringLiteral("addHistoryGroup"));
+    QVERIFY(add);
+    QString shownName;
+    QTimer::singleShot(0, &panel, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) {
+            return;
+        }
+        if (auto *name = dialog->findChild<QLineEdit *>(QStringLiteral("newHistoryGroupName"))) {
+            QTest::keyClicks(name, "123456789");
+            shownName = name->text();
+        }
+        dialog->reject();
+    });
+    add->click();
+    QCOMPARE(shownName, QStringLiteral("12345678"));
+    QVERIFY(history.groups().isEmpty());
+}
+
+void HistoryPanelTest::draggingSelectedGripIncludesAllSelectedRows()
+{
+    if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
+        QSKIP("有窗口的平台会启动原生拖放循环。");
+    }
+
+    struct GroupDrop final : QObject
+    {
+        HistoryGroupTabs *tabs = nullptr;
+        QString group;
+        bool delivered = false;
+
+        bool eventFilter(QObject *, QEvent *event) override
+        {
+            // 离屏平台不提供原生拖放。在手柄隐藏时投递标签的放置事件，此时拖动数据仍有效。
+            if (event->type() == QEvent::Hide && !delivered) {
+                delivered = true;
+                emit tabs->entryDropped(group);
+            }
+            return false;
+        }
+    };
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    QVERIFY(populate(history, 4));
+    const QString group = QStringLiteral("项目");
+    QVERIFY(history.createGroup(group));
+    HistoryPanel panel(history);
+    panel.resize(350, 380);
+    panel.show();
+    auto *view = panel.view();
+    auto *viewport = view->viewport();
+    auto *tabs = panel.findChild<HistoryGroupTabs *>();
+    QVERIFY(tabs);
+    const QPersistentModelIndex first = history.index(0, 0);
+    const QPersistentModelIndex third = history.index(2, 0);
+    const auto firstFile = history.file(first);
+    const auto thirdFile = history.file(third);
+    auto *selection = view->selectionModel();
+    selection->select(third, QItemSelectionModel::Select);
+    selection->select(first, QItemSelectionModel::Select);
+
+    movePointer(viewport, view->visualRect(first).center());
+    auto *grip = panel.findChild<QToolButton *>(QStringLiteral("moveHistoryEntry"));
+    QVERIFY(grip);
+    QTRY_VERIFY(grip->isVisible());
+    GroupDrop drop;
+    drop.tabs = tabs;
+    drop.group = group;
+    grip->installEventFilter(&drop);
+    const auto start = grip->mapTo(viewport, grip->rect().center());
+    const auto end = view->visualRect(history.index(3, 0)).center();
+    QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
+    movePointer(viewport, end, Qt::LeftButton);
+    const auto *drag = view->findChild<QDrag *>();
+    QVERIFY(drag && !drag->pixmap().isNull());
+    QCOMPARE(drag->mimeData()->data("application/x-jieju-history-entry"), QByteArray("2"));
+    QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
+
+    QVERIFY(drop.delivered);
+    QCOMPARE(tabs->tabData(tabs->currentIndex()).toString(), group);
+    QCOMPARE(panel.selectedEntries(), (QModelIndexList{first, third}));
+    QCOMPARE(history.file(first), firstFile);
+    QCOMPARE(history.file(third), thirdFile);
+    QCOMPARE(first.data(CaptureHistory::GroupLabelRole).toString(), group);
+    QCOMPARE(third.data(CaptureHistory::GroupLabelRole).toString(), group);
+    QVERIFY(view->isRowHidden(0));
+    QVERIFY(view->isRowHidden(1));
+    QVERIFY(!view->isRowHidden(first.row()));
+    QVERIFY(!view->isRowHidden(third.row()));
+
+    tabs->setCurrentIndex(HistoryGroupTabs::allTab);
+    for (int row = 0; row < history.rowCount(); ++row) {
+        QVERIFY(!view->isRowHidden(row));
+    }
 }
 
 QTEST_MAIN(HistoryPanelTest)

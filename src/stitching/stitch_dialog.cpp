@@ -85,6 +85,29 @@ public:
         m_dialog->refreshSummary();
     }
 
+    void matchSizes()
+    {
+        if (!m_inputValid) {
+            return;
+        }
+
+        const qint64 pixelLimit = outputPixelLimit();
+        const qreal across = matchedCrossAxis(pixelLimit);
+        if (across <= 0) {
+            return;
+        }
+
+        clearSelection();
+        const int crossPixels = qMax(1, qRound(across));
+        for (auto &item : m_items) {
+            item.scale = across / crossAxis(item.image.size());
+            const int along = int(matchedAlongAxis(item.image.size(), across));
+            item.size = m_vertical ? QSize(crossPixels, along) : QSize(along, crossPixels);
+        }
+        updateLayout();
+        m_dialog->refreshSummary();
+    }
+
     bool inputValid() const { return m_inputValid; }
     qint64 outputWidth() const { return m_width; }
     qint64 outputHeight() const { return m_height; }
@@ -143,7 +166,9 @@ protected:
         const QColor accent = palette().color(QPalette::Link);
         if (m_swapTarget >= 0) {
             const QRectF target = transform.mapRect(m_items.at(m_swapTarget).placement);
-            painter.fillRect(target, QColor(134, 183, 255, 50));
+            QColor fill = accent;
+            fill.setAlpha(50);
+            painter.fillRect(target, fill);
             painter.setPen(QPen(accent, 2, Qt::DashLine));
             painter.drawRect(target);
         }
@@ -247,6 +272,68 @@ private:
             unsetCursor();
             update();
         }
+    }
+
+    int crossAxis(const QSize &size) const
+    {
+        return m_vertical ? size.width() : size.height();
+    }
+
+    qint64 matchedAlongAxis(const QSize &size, qreal across) const
+    {
+        const int along = m_vertical ? size.height() : size.width();
+        return qMax<qint64>(1, qRound64(along * (across / crossAxis(size))));
+    }
+
+    bool matchesOutputLimits(qreal across, qint64 pixelLimit) const
+    {
+        const int crossPixels = qMax(1, qRound(across));
+        const qint64 alongLimit = qMin<qint64>(maxSide, pixelLimit / crossPixels);
+        qint64 along = 0;
+        for (const Item &item : m_items) {
+            along += matchedAlongAxis(item.image.size(), across);
+            if (along > alongLimit) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    qreal matchedCrossAxis(qint64 pixelLimit) const
+    {
+        int high = maxSide;
+        for (const Item &item : m_items) {
+            high = qMin(high, crossAxis(item.image.size()));
+        }
+        if (matchesOutputLimits(high, pixelLimit)) {
+            return high;
+        }
+
+        int low = 0;
+        while (low < high) {
+            const int mid = low + (high - low + 1) / 2;
+            if (matchesOutputLimits(mid, pixelLimit)) {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        if (low > 0 || !matchesOutputLimits(0, pixelLimit)) {
+            return low;
+        }
+
+        // 一像素的等宽或等高仍然超限时，继续按比例缩小，再将公共边取整为一像素。
+        qreal lower = 0;
+        qreal upper = 1;
+        for (int step = 0; step < 36; ++step) {
+            const qreal mid = (lower + upper) / 2;
+            if (matchesOutputLimits(mid, pixelLimit)) {
+                lower = mid;
+            } else {
+                upper = mid;
+            }
+        }
+        return lower;
     }
 
     void updateLayout()
@@ -418,6 +505,13 @@ StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
     vertical->setChecked(true);
     directions->addWidget(horizontal);
     directions->addWidget(vertical);
+    auto *matchSize = new QPushButton(tr("自动匹配大小"), this);
+    matchSize->setObjectName(QStringLiteral("stitchMatchSize"));
+    matchSize->setProperty("glassButton", true);
+    matchSize->setToolTip(tr("横向统一高度，纵向统一宽度，保留每张图片的比例。"));
+    matchSize->setAutoDefault(false);
+    matchSize->setEnabled(m_preview->inputValid());
+    directions->addWidget(matchSize);
     directions->addStretch();
     m_dimensions->setObjectName(QStringLiteral("stitchDimensions"));
     m_dimensions->setForegroundRole(QPalette::PlaceholderText);
@@ -440,6 +534,7 @@ StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
     layout->addWidget(actions);
 
     connect(vertical, &QRadioButton::toggled, this, [this](bool checked) { m_preview->setVertical(checked); });
+    connect(matchSize, &QPushButton::clicked, m_preview, &Preview::matchSizes);
     connect(actions, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(actions, &QDialogButtonBox::rejected, this, &QDialog::reject);
     for (auto *widget : findChildren<QWidget *>()) {

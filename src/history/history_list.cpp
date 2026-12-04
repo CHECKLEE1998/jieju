@@ -1,15 +1,21 @@
 #include "history_list.h"
+#include "capture_history.h"
 #include "history_panel.h"
 #include "ui/motion.h"
 #include "ui/scroll_bar_style.h"
 
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QDrag>
 #include <QDropEvent>
 #include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QLinearGradient>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -30,6 +36,90 @@ constexpr int actionSide = 32;
 constexpr int rowInset = 8;
 constexpr int actionSlide = 6;
 constexpr int contentGap = 8;
+constexpr int tagGap = 6;
+constexpr int tagPadding = 7;
+
+struct EntryLabelRects
+{
+    QRect group;
+    QRect name;
+};
+
+QFont tagFont(QFont font)
+{
+    if (font.pixelSize() > 0) {
+        font.setPixelSize(qMax(9, font.pixelSize() - 2));
+    } else {
+        font.setPointSizeF(qMax(7.0, font.pointSizeF() - 1.0));
+    }
+    return font;
+}
+
+EntryLabelRects labelRects(QRect area, const QString &group, const QFont &font)
+{
+    if (group.isEmpty()) {
+        return {{}, area};
+    }
+    const QFontMetrics metrics(tagFont(font));
+    const int width = std::min({110, area.width() - 22 - tagGap, metrics.horizontalAdvance(group) + 2 * tagPadding});
+    if (width < metrics.horizontalAdvance(QStringLiteral("…")) + 2 * tagPadding) {
+        return {{}, area};
+    }
+
+    const int height = qMin(area.height(), metrics.height() + 6);
+    const QRect tag(area.left(), area.center().y() - height / 2, width, height);
+    area.setLeft(tag.right() + 1 + tagGap);
+    return {tag, area};
+}
+
+void paintScrollingName(QPainter &painter, const QRect &area, const QString &name,
+                        const QFontMetrics &metrics, qreal scrollOffset)
+{
+    if (area.isEmpty()) {
+        return;
+    }
+
+    const qreal overflow = qMax(0, metrics.horizontalAdvance(name) - area.width());
+    const qreal offset = qBound(0.0, scrollOffset, overflow);
+    if (overflow > 0.0) {
+        const qreal fadeWidth = qMin(14.0, area.width() / 2.0);
+        const qreal fraction = fadeWidth / area.width();
+        const QColor ink = painter.pen().color();
+        const auto edgeColor = [ink, fadeWidth](qreal clipped) {
+            QColor edge = ink;
+            edge.setAlphaF(ink.alphaF() * (1.0 - qMin(clipped / fadeWidth, 1.0)));
+            return edge;
+        };
+
+        QLinearGradient fade(area.left(), area.top(), area.left() + area.width(), area.top());
+        fade.setColorAt(0.0, edgeColor(offset));
+        fade.setColorAt(fraction, ink);
+        fade.setColorAt(1.0 - fraction, ink);
+        fade.setColorAt(1.0, edgeColor(overflow - offset));
+        painter.setPen(QPen(QBrush(fade), 0));
+    }
+    const qreal baseline = area.center().y() + (metrics.ascent() - metrics.descent()) / 2.0;
+    painter.drawText(QPointF(area.left() - offset, baseline), name);
+}
+
+void paintGroupTag(QPainter &painter, const QRect &rect, const QString &text, const QFont &font,
+                   const QPalette &palette, QPalette::ColorGroup group)
+{
+    if (rect.isEmpty()) {
+        return;
+    }
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(palette.color(group, QPalette::Mid));
+    painter.setBrush(palette.brush(group, QPalette::AlternateBase));
+    painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    painter.setPen(palette.color(group, QPalette::WindowText));
+    painter.setFont(tagFont(font));
+    const auto label = rect.adjusted(tagPadding, 0, -tagPadding, 0);
+    painter.drawText(label, Qt::AlignCenter | Qt::TextSingleLine,
+                     painter.fontMetrics().elidedText(text, Qt::ElideRight, label.width()));
+    painter.restore();
+}
 }
 
 class HistoryDropPreview final : public QObject
@@ -165,22 +255,55 @@ public:
         const auto mode = item.state.testFlag(QStyle::State_Enabled) ? QIcon::Normal : QIcon::Disabled;
         thumbnail.paint(painter, m_view.thumbnailRect(item.rect), Qt::AlignCenter, mode);
 
-        const auto labelArea = m_view.labelRect(index, item.rect);
-        painter->setClipRect(labelArea, Qt::IntersectClip);
-        painter->setFont(item.font);
         const auto group = !item.state.testFlag(QStyle::State_Enabled) ? QPalette::Disabled
                          : item.state.testFlag(QStyle::State_Active) ? QPalette::Active : QPalette::Inactive;
+        const auto category = index.data(CaptureHistory::GroupLabelRole).toString();
+        const auto areas = labelRects(m_view.labelRect(index, item.rect), category, item.font);
+        paintGroupTag(*painter, areas.group, category, item.font, item.palette, group);
+
+        const auto &labelArea = areas.name;
+        painter->setClipRect(labelArea, Qt::IntersectClip);
+        painter->setFont(item.font);
         const auto textRole = item.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
         painter->setPen(item.palette.color(group, textRole));
         if (index == m_view.m_hovered && m_view.m_labelAnimation->state() == QAbstractAnimation::Running) {
-            const int offset = qRound(m_view.m_labelAnimation->currentValue().toReal());
-            const qreal baseline = labelArea.center().y() + (item.fontMetrics.ascent() - item.fontMetrics.descent()) / 2.0;
-            painter->drawText(QPointF(labelArea.left() - offset, baseline), label);
+            paintScrollingName(*painter, labelArea, label, item.fontMetrics,
+                               m_view.m_labelAnimation->currentValue().toReal());
         } else {
             painter->drawText(labelArea, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
                               item.fontMetrics.elidedText(label, Qt::ElideRight, labelArea.width()));
         }
         painter->restore();
+    }
+
+    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &) const override
+    {
+        auto *editor = new QLineEdit(parent);
+        editor->setObjectName(QStringLiteral("historyEntryNameEditor"));
+        editor->setAccessibleName(HistoryPanel::tr("截图名称"));
+        return editor;
+    }
+
+    void setEditorData(QWidget *editor, const QModelIndex &index) const override
+    {
+        auto *lineEdit = static_cast<QLineEdit *>(editor);
+        lineEdit->setText(index.data(Qt::EditRole).toString());
+        lineEdit->selectAll();
+    }
+
+    void setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override
+    {
+        if (!model->setData(index, static_cast<QLineEdit *>(editor)->text(), Qt::EditRole)) {
+            emit m_view.entryRenameFailed();
+        }
+    }
+
+    void updateEditorGeometry(QWidget *editor, const QStyleOptionViewItem &option,
+                              const QModelIndex &index) const override
+    {
+        const QRect area = m_view.nameRect(index, m_view.boundedRow(option.rect));
+        const int height = qMin(area.height(), qMax(26, editor->sizeHint().height()));
+        editor->setGeometry(area.left() - 4, area.center().y() - height / 2, area.width() + 4, height);
     }
 
 private:
@@ -197,7 +320,7 @@ HistoryList::HistoryList(QWidget *parent, const std::function<void(const QModelI
 {
     setObjectName(QStringLiteral("historyList"));
     setAccessibleName(HistoryPanel::tr("截图历史"));
-    setAccessibleDescription(HistoryPanel::tr("按住 Alt 点击切换选中状态，拖动可以框选。单选时按 P 贴图，按 Delete 删除。"));
+    setAccessibleDescription(HistoryPanel::tr("按住 Alt 点击切换选中状态，拖动可以框选。按 F2 重命名。单选时按 P 贴图，按 Delete 删除。"));
     setIconSize(QSize(48, 36));
     setUniformItemSizes(true);
     setResizeMode(QListView::Adjust);
@@ -226,7 +349,7 @@ HistoryList::HistoryList(QWidget *parent, const std::function<void(const QModelI
     connect(m_hoverAnimation, &QVariantAnimation::finished, this, &HistoryList::startLabelScroll);
     connect(m_labelAnimation, &QVariantAnimation::valueChanged, this, [this] {
         if (m_hovered.isValid()) {
-            viewport()->update(labelRect(m_hovered, boundedRow(visualRect(m_hovered))));
+            viewport()->update(nameRect(m_hovered, boundedRow(visualRect(m_hovered))));
         }
     });
 
@@ -255,17 +378,17 @@ HistoryList::HistoryList(QWidget *parent, const std::function<void(const QModelI
 
     auto *shortcut = new QShortcut(QKeySequence(Qt::Key_Delete), this,
                                    [this, remove] { remove(singleSelectedIndex()); });
-    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    shortcut->setContext(Qt::WidgetShortcut);
     shortcut->setAutoRepeat(false);
     auto *pinShortcut = new QShortcut(QKeySequence(Qt::Key_P), this,
                                       [this, pin] { pin(singleSelectedIndex()); });
-    pinShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    pinShortcut->setContext(Qt::WidgetShortcut);
     pinShortcut->setAutoRepeat(false);
 }
 
-QModelIndex HistoryList::draggedEntry() const
+QList<QPersistentModelIndex> HistoryList::draggedEntries() const
 {
-    return m_dragged;
+    return m_draggedEntries;
 }
 
 bool HistoryList::viewportEvent(QEvent *event)
@@ -285,7 +408,7 @@ bool HistoryList::viewportEvent(QEvent *event)
             return true;
         }
     } else if (type == QEvent::UngrabMouse || type == QEvent::Hide) {
-        m_previewClick = QModelIndex{};
+        m_previewClick.reset();
         endGripPress();
         if (state() == DragSelectingState) {
             const QPoint outside(-1, -1);
@@ -311,6 +434,30 @@ bool HistoryList::viewportEvent(QEvent *event)
         }
     }
     return QListView::viewportEvent(event);
+}
+
+void HistoryList::contextMenuEvent(QContextMenuEvent *event)
+{
+    const bool keyboard = event->reason() == QContextMenuEvent::Keyboard;
+    const QPersistentModelIndex entry = keyboard ? currentIndex() : indexAt(event->pos());
+    if (!entry.isValid() || isRowHidden(entry.row())) {
+        QListView::contextMenuEvent(event);
+        return;
+    }
+
+    const auto position = keyboard ? viewport()->mapToGlobal(visualRect(entry).center()) : event->globalPos();
+    const QPointer<HistoryList> alive(this);
+    QMenu menu;
+    menu.setObjectName(QStringLiteral("historyEntryMenu"));
+    menu.setPalette(palette());
+    menu.setFont(font());
+    const auto *rename = menu.addAction(HistoryPanel::tr("重命名"));
+    event->accept();
+    if (menu.exec(position) == rename && alive && entry.isValid() && !isRowHidden(entry.row())) {
+        setFocus(Qt::OtherFocusReason);
+        setCurrentIndex(entry);
+        editName(entry);
+    }
 }
 
 void HistoryList::resetHover()
@@ -358,11 +505,21 @@ QPixmap HistoryList::rowDragPixmap(const QModelIndex &index, const QSize &size) 
     const QRect thumbnail = thumbnailRect(row);
     index.data(Qt::DecorationRole).value<QIcon>().paint(&painter, thumbnail);
     const int labelLeft = thumbnail.right() + 1 + contentGap;
-    const QRect label(labelLeft, 0, qMax(0, row.width() - labelLeft - rowInset), row.height());
-    painter.setFont(font());
+    const QRect area(labelLeft, 0, qMax(0, row.width() - labelLeft - rowInset), row.height());
+    const bool batch = m_draggedEntries.size() > 1;
+    const auto category = batch ? QString() : index.data(CaptureHistory::GroupLabelRole).toString();
+    const auto labels = labelRects(area, category, font());
+    paintGroupTag(painter, labels.group, category, font(), palette(), QPalette::Active);
+
+    QFont labelFont = font();
+    if (batch) {
+        labelFont.setWeight(QFont::DemiBold);
+    }
+    const auto name = batch ? HistoryPanel::tr("%1 张截图").arg(m_draggedEntries.size()) : index.data().toString();
+    painter.setFont(labelFont);
     painter.setPen(palette().text().color());
-    painter.drawText(label, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
-                     fontMetrics().elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, label.width()));
+    painter.drawText(labels.name, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+                     painter.fontMetrics().elidedText(name, Qt::ElideRight, labels.name.width()));
     return pixmap;
 }
 
@@ -376,9 +533,22 @@ void HistoryList::startEntryDrag()
 
     m_dragged = m_pressed;
     m_pressed = QPersistentModelIndex();
+    auto *selection = selectionModel();
+    if (selection->isSelected(m_dragged)) {
+        auto entries = selection->selectedRows();
+        std::sort(entries.begin(), entries.end(), [](const QModelIndex &left, const QModelIndex &right) {
+            return left.row() < right.row();
+        });
+        for (const auto &entry : entries) {
+            m_draggedEntries.append(QPersistentModelIndex(entry));
+        }
+    } else {
+        m_draggedEntries.append(m_dragged);
+    }
+
     auto *drag = new QDrag(this);
     auto *payload = new QMimeData;
-    payload->setData(historyEntryMimeType, "entry");
+    payload->setData(historyEntryMimeType, QByteArray::number(m_draggedEntries.size()));
     drag->setMimeData(payload);
     drag->setPixmap(rowDragPixmap(m_dragged, row.size()));
     drag->setHotSpot(m_dragOrigin - row.topLeft());
@@ -390,6 +560,7 @@ void HistoryList::startEntryDrag()
     const QPointer<HistoryList> alive(this);
     drag->exec(Qt::MoveAction);
     if (alive) {
+        m_draggedEntries.clear();
         m_dragged = QPersistentModelIndex();
         endGripPress();
         updateAutomaticScroll({}, false);
@@ -399,7 +570,8 @@ void HistoryList::startEntryDrag()
 
 bool HistoryList::acceptsEntryDrag(const QDropEvent &event) const
 {
-    return m_dragged.isValid() && event.source() == this && event.mimeData()->hasFormat(historyEntryMimeType);
+    return m_draggedEntries.size() == 1 && m_dragged.isValid()
+        && event.source() == this && event.mimeData()->hasFormat(historyEntryMimeType);
 }
 
 QModelIndex HistoryList::shownIndexFrom(int row, int direction) const
@@ -502,7 +674,7 @@ void HistoryList::dropEvent(QDropEvent *event)
 
 void HistoryList::paintEvent(QPaintEvent *event)
 {
-    if (m_dragged.isValid() && !visualRect(m_dragged).isEmpty()) {
+    if (m_draggedEntries.size() == 1 && m_dragged.isValid() && !visualRect(m_dragged).isEmpty()) {
         paintDraggedRows(event);
     } else {
         QListView::paintEvent(event);
@@ -568,7 +740,7 @@ void HistoryList::mousePressEvent(QMouseEvent *event)
     const auto position = event->position().toPoint();
     if (event->button() == Qt::LeftButton) {
         m_dragOrigin = position;
-        m_previewClick = QModelIndex{};
+        m_previewClick.reset();
         m_claimedRelease = gripAt(position);
         if (m_claimedRelease) {
             m_gripPressed = true;
@@ -578,7 +750,7 @@ void HistoryList::mousePressEvent(QMouseEvent *event)
             return;
         }
         if (event->modifiers() == Qt::NoModifier) {
-            m_previewClick = indexAt(position);
+            m_previewClick.emplace(indexAt(position));
         }
     }
     QListView::mousePressEvent(event);
@@ -586,9 +758,21 @@ void HistoryList::mousePressEvent(QMouseEvent *event)
 
 void HistoryList::mouseDoubleClickEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton && gripAt(event->position().toPoint())) {
-        mousePressEvent(event);
-        return;
+    if (event->button() == Qt::LeftButton) {
+        const auto position = event->position().toPoint();
+        if (gripAt(position)) {
+            mousePressEvent(event);
+            return;
+        }
+        const auto entry = indexAt(position);
+        if (event->modifiers() == Qt::NoModifier && entry.isValid()
+            && nameRect(entry, boundedRow(visualRect(entry))).contains(position)) {
+            m_previewClick.reset();
+            setCurrentIndex(entry);
+            editName(entry);
+            event->accept();
+            return;
+        }
     }
     QListView::mouseDoubleClickEvent(event);
 }
@@ -597,10 +781,10 @@ void HistoryList::mouseMoveEvent(QMouseEvent *event)
 {
     const auto position = event->position().toPoint();
     const bool dragging = event->buttons().testFlag(Qt::LeftButton);
-    if (m_previewClick.isValid()
+    if (m_previewClick
         && (!dragging || (position - m_dragOrigin).manhattanLength() >= QApplication::startDragDistance()
-            || indexAt(position) != m_previewClick)) {
-        m_previewClick = QModelIndex{};
+            || indexAt(position) != *m_previewClick)) {
+        m_previewClick.reset();
     }
     if (m_gripPressed) {
         event->accept();
@@ -628,20 +812,35 @@ void HistoryList::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
 
-    QPersistentModelIndex clicked;
+    std::optional<QPersistentModelIndex> clicked;
     if (event->button() == Qt::LeftButton) {
         const auto position = event->position().toPoint();
-        if (event->modifiers() == Qt::NoModifier && m_previewClick == indexAt(position)
+        if (m_previewClick && event->modifiers() == Qt::NoModifier && viewport()->rect().contains(position)
+            && *m_previewClick == indexAt(position)
             && (position - m_dragOrigin).manhattanLength() < QApplication::startDragDistance()) {
             clicked = m_previewClick;
         }
-        m_previewClick = QModelIndex{};
+        m_previewClick.reset();
     }
     QListView::mouseReleaseEvent(event);
     updateAutomaticScroll({}, false);
-    if (clicked.isValid()) {
-        emit previewRequested(clicked);
+    if (clicked) {
+        if (!clicked->isValid()) {
+            selectionModel()->clear();
+            resetHover();
+        }
+        emit previewRequested(*clicked);
     }
+}
+
+void HistoryList::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_F2 && event->modifiers() == Qt::NoModifier && currentIndex().isValid()) {
+        editName(currentIndex());
+        event->accept();
+        return;
+    }
+    QListView::keyPressEvent(event);
 }
 
 void HistoryList::updateAutomaticScroll(const QPoint &position, bool dragging)
@@ -699,6 +898,19 @@ QRect HistoryList::labelRect(const QModelIndex &index, const QRect &row) const
     return QRect(left, row.top(), qMax(0, right - left), row.height());
 }
 
+QRect HistoryList::nameRect(const QModelIndex &index, const QRect &row) const
+{
+    return labelRects(labelRect(index, row), index.data(CaptureHistory::GroupLabelRole).toString(), font()).name;
+}
+
+void HistoryList::editName(const QModelIndex &index)
+{
+    resetHover();
+    m_hoverAnimation->stop();
+    positionActions(0);
+    edit(index);
+}
+
 void HistoryList::positionActions(qreal fraction)
 {
     const QPoint center = m_hoverRect.center();
@@ -718,7 +930,7 @@ void HistoryList::positionActions(qreal fraction)
 void HistoryList::showActionsFor(const QModelIndex &index)
 {
     const QRect row = boundedRow(visualRect(index));
-    const bool visible = index.isValid() && row.intersects(viewport()->rect());
+    const bool visible = state() != EditingState && index.isValid() && row.intersects(viewport()->rect());
     const bool same = index == m_hovered;
     if ((visible && same && m_hoverRect == row)
         || (!visible && !m_hovered.isValid() && m_hoverAnimation->endValue().toReal() == 0)) {
@@ -755,7 +967,7 @@ void HistoryList::startLabelScroll()
         return;
     }
 
-    const auto labelArea = labelRect(m_hovered, m_hoverRect);
+    const auto labelArea = nameRect(m_hovered, m_hoverRect);
     const int overflow = fontMetrics().horizontalAdvance(m_hovered.data(Qt::DisplayRole).toString()) - labelArea.width();
     if (labelArea.width() <= 0 || overflow <= 0) {
         return;

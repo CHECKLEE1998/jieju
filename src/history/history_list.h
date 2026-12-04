@@ -23,15 +23,17 @@ public:
     HistoryList(QWidget *parent, const std::function<void(const QModelIndex &)> &remove,
                 const std::function<void(const QModelIndex &)> &pin);
 
-    QModelIndex draggedEntry() const;
+    QList<QPersistentModelIndex> draggedEntries() const;
     void resetHover();
     std::function<void(const QModelIndex &)> reorder;
 
 signals:
     void previewRequested(const QModelIndex &index);
+    void entryRenameFailed();
 
 protected:
     bool viewportEvent(QEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dragLeaveEvent(QDragLeaveEvent *event) override;
@@ -41,6 +43,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
 private:
     friend class HistoryRowDelegate;
@@ -52,6 +55,8 @@ private:
     QRect boundedRow(const QRect &rect) const;
     QRect thumbnailRect(const QRect &row) const;
     QRect labelRect(const QModelIndex &index, const QRect &row) const;
+    QRect nameRect(const QModelIndex &index, const QRect &row) const;
+    void editName(const QModelIndex &index);
     void startLabelScroll();
     bool gripAt(const QPoint &position) const;
     void updateGripCursor(const QPoint &position);
@@ -74,8 +79,10 @@ private:
     QPersistentModelIndex m_hovered;
     QPersistentModelIndex m_actionsRow;
     QPersistentModelIndex m_pressed;
-    QPersistentModelIndex m_previewClick;
+    // 已记录的按下位置若没有索引，表示用户点中了空白。
+    std::optional<QPersistentModelIndex> m_previewClick;
     QPersistentModelIndex m_dragged;
+    QList<QPersistentModelIndex> m_draggedEntries;
     QPoint m_dragOrigin;
     QRect m_hoverRect;
     QPersistentModelIndex m_dropBefore;

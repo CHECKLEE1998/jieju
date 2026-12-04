@@ -1,10 +1,22 @@
 #pragma once
 
 #include <QFrame>
+#include <QImage>
+#include <QList>
 
 class QLabel;
-class QImage;
-class ColorMagnifier;
+class ColorMagnifier final : public QWidget
+{
+public:
+    explicit ColorMagnifier(QWidget *parent, int height = 104);
+    void setSample(const QImage &desktop, const QPoint &pixel);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QImage m_sample;
+};
 
 enum class ColorFormat { Hex, Rgb, Hsl };
 
@@ -16,7 +28,7 @@ public:
     explicit ColorBubble(QWidget *parent);
 
     void showSample(const QPoint &pointer, const QPoint &pixel, const QImage &desktop,
-                    ColorFormat format, bool copied, const QRect &toolbar);
+                    ColorFormat format, bool copied, bool picking, const QList<QRect> &occupied);
 
 private:
     ColorMagnifier *m_magnifier;

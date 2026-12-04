@@ -1,4 +1,5 @@
 #include "capture_history.h"
+#include "history_group_name.h"
 #include "output/png_files.h"
 
 #include <QDateTime>
@@ -17,6 +18,11 @@
 
 namespace {
 constexpr auto layoutFileName = ".jieju-history.json";
+
+QString timestampLabel(const QFileInfo &file)
+{
+    return file.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+}
 
 bool newestFirst(const QFileInfo &left, const QFileInfo &right)
 {
@@ -37,7 +43,7 @@ CaptureHistory::CaptureHistory(const QString &directory, QObject *parent)
     std::sort(files.begin(), files.end(), newestFirst);
     m_entries.reserve(files.size());
     for (const QFileInfo &file : files) {
-        m_entries.append(Entry{file, {}});
+        m_entries.append(Entry{file, {}, {}});
     }
     loadLayout();
 }
@@ -74,9 +80,16 @@ QVariant CaptureHistory::data(const QModelIndex &index, int role) const
         return {};
     }
 
-    const auto &file = m_entries.at(index.row()).file;
-    if (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::AccessibleTextRole) {
-        return file.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    const auto &entry = m_entries.at(index.row());
+    const auto &file = entry.file;
+    if (role == GroupLabelRole) {
+        return entry.group.isEmpty() ? defaultGroupLabel() : entry.group;
+    }
+    if (role == Qt::DisplayRole || role == Qt::EditRole) {
+        return entry.name.isEmpty() ? timestampLabel(file) : entry.name;
+    }
+    if (role == Qt::ToolTipRole || role == Qt::AccessibleTextRole) {
+        return tr("%1 · %2").arg(data(index, GroupLabelRole).toString(), data(index, Qt::DisplayRole).toString());
     }
     if (role != Qt::DecorationRole) {
         return {};
@@ -110,6 +123,40 @@ QVariant CaptureHistory::data(const QModelIndex &index, int role) const
     return icon;
 }
 
+Qt::ItemFlags CaptureHistory::flags(const QModelIndex &index) const
+{
+    const auto flags = QAbstractListModel::flags(index);
+    return containsIndex(index) ? flags | Qt::ItemIsEditable : flags;
+}
+
+bool CaptureHistory::setData(const QModelIndex &index, const QVariant &value, int role)
+{
+    if (role != Qt::EditRole || !containsIndex(index)) {
+        return false;
+    }
+    QString name = value.toString().trimmed();
+    if (name.contains(u'\n') || name.contains(u'\r')) {
+        return false;
+    }
+
+    const auto &current = m_entries.at(index.row());
+    if (name == timestampLabel(current.file)) {
+        name.clear();
+    }
+    if (name == current.name) {
+        return true;
+    }
+
+    auto entries = m_entries;
+    entries[index.row()].name = std::move(name);
+    if (!saveLayout(m_groups, entries)) {
+        return false;
+    }
+    m_entries = std::move(entries);
+    emit dataChanged(index, index, {Qt::DisplayRole, Qt::EditRole, Qt::ToolTipRole, Qt::AccessibleTextRole});
+    return true;
+}
+
 QModelIndex CaptureHistory::store(const QImage &image)
 {
     if (image.isNull() || m_directory.isEmpty()) {
@@ -121,9 +168,9 @@ QModelIndex CaptureHistory::store(const QImage &image)
         return {};
     }
 
-    const Entry entry{QFileInfo(path), {}};
+    const Entry entry{QFileInfo(path), {}, {}};
     if (m_savedNames.contains(entry.file.fileName())) {
-        // 删除后文件名可能被复用。先写入新记录，避免重启时继承旧截图的分组。
+        // 文件名可能被复用。先写入新记录，避免重启时继承旧截图的分组和显示名称。
         auto entries = m_entries;
         entries.prepend(entry);
         if (!saveLayout(m_groups, entries)) {
@@ -244,7 +291,8 @@ bool CaptureHistory::moveGroup(const QString &name, qsizetype destination)
 
 bool CaptureHistory::groupNameAvailable(const QString &name, qsizetype ignored) const
 {
-    if (name.isEmpty() || name.compare(defaultGroupLabel(), Qt::CaseInsensitive) == 0
+    if (name.isEmpty() || !HistoryGroupName::withinLimit(name)
+        || name.compare(defaultGroupLabel(), Qt::CaseInsensitive) == 0
         || name.compare(allGroupsLabel(), Qt::CaseInsensitive) == 0) {
         return false;
     }
@@ -266,6 +314,10 @@ bool CaptureHistory::applyGroups(QStringList groups, QList<Entry> entries,
     m_groups = std::move(groups);
     m_entries = std::move(entries);
     emit groupsChanged(previousGroup, replacement);
+    if (!previousGroup.isEmpty() && !m_entries.isEmpty()) {
+        emit dataChanged(index(0, 0), index(rowCount() - 1, 0),
+                         {GroupLabelRole, Qt::ToolTipRole, Qt::AccessibleTextRole});
+    }
     return true;
 }
 
@@ -276,6 +328,64 @@ bool CaptureHistory::moveEntry(const QModelIndex &index, const QString &targetGr
         return false;
     }
     return applyEntryPlacement(index, targetGroup, before);
+}
+
+bool CaptureHistory::moveEntries(const QModelIndexList &indexes, const QString &targetGroup)
+{
+    if (indexes.isEmpty() || (!targetGroup.isEmpty() && !m_groups.contains(targetGroup))) {
+        return false;
+    }
+
+    QSet<int> selectedRows;
+    bool changesGroup = false;
+    for (const auto &entry : indexes) {
+        if (!containsIndex(entry)) {
+            return false;
+        }
+        selectedRows.insert(entry.row());
+        changesGroup = changesGroup || group(entry) != targetGroup;
+    }
+    if (!changesGroup) {
+        return true;
+    }
+    if (selectedRows.size() == 1) {
+        return moveEntry(indexes.first(), targetGroup);
+    }
+
+    QList<Entry> entries;
+    entries.reserve(m_entries.size());
+    QList<int> movedRows;
+    movedRows.reserve(selectedRows.size());
+    QList<int> destinations(m_entries.size());
+    for (int row = 0; row < rowCount(); ++row) {
+        if (selectedRows.contains(row)) {
+            movedRows.append(row);
+        } else {
+            destinations[row] = int(entries.size());
+            entries.append(m_entries.at(row));
+        }
+    }
+    for (const int row : movedRows) {
+        destinations[row] = int(entries.size());
+        entries.append(m_entries.at(row));
+        entries.last().group = targetGroup;
+    }
+    if (!saveLayout(m_groups, entries)) {
+        return false;
+    }
+
+    emit layoutAboutToBeChanged();
+    const auto previous = persistentIndexList();
+    m_entries = std::move(entries);
+    QModelIndexList updated;
+    updated.reserve(previous.size());
+    for (const auto &entry : previous) {
+        updated.append(index(destinations.at(entry.row()), 0));
+    }
+    changePersistentIndexList(previous, updated);
+    emit layoutChanged();
+    emit entryPlacementChanged();
+    return true;
 }
 
 bool CaptureHistory::reorderEntry(const QModelIndex &index, const QModelIndex &before)
@@ -298,7 +408,8 @@ bool CaptureHistory::applyEntryPlacement(const QModelIndex &index, const QString
     auto entry = entries.takeAt(sourceRow);
     entry.group = targetGroup;
     const int destination = before.isValid() ? before.row() - (sourceRow < before.row()) : int(entries.size());
-    if (destination == sourceRow && group(index) == targetGroup) {
+    const bool groupChanged = group(index) != targetGroup;
+    if (destination == sourceRow && !groupChanged) {
         return true;
     }
 
@@ -315,6 +426,10 @@ bool CaptureHistory::applyEntryPlacement(const QModelIndex &index, const QString
         endMoveRows();
     } else {
         m_entries = std::move(entries);
+    }
+    if (groupChanged) {
+        const auto moved = this->index(destination, 0);
+        emit dataChanged(moved, moved, {GroupLabelRole, Qt::ToolTipRole, Qt::AccessibleTextRole});
     }
     emit entryPlacementChanged();
     return true;
@@ -344,6 +459,7 @@ void CaptureHistory::loadLayout()
     {
         qsizetype rank = -1;
         QString group;
+        QString name;
     };
     const auto order = layout.value(QStringLiteral("order")).toArray();
     QHash<QString, Placement> placements;
@@ -352,12 +468,15 @@ void CaptureHistory::loadLayout()
         const auto name = record.value(QStringLiteral("file")).toString();
         if (!name.isEmpty() && !placements.contains(name)) {
             const auto group = record.value(QStringLiteral("group")).toString();
-            placements.insert(name, Placement{row, m_groups.contains(group) ? group : QString()});
+            placements.insert(name, Placement{row, m_groups.contains(group) ? group : QString(),
+                                              record.value(QStringLiteral("name")).toString()});
         }
     }
 
     for (auto &entry : m_entries) {
-        entry.group = placements.value(entry.file.fileName()).group;
+        const auto placement = placements.value(entry.file.fileName());
+        entry.group = placement.group;
+        entry.name = placement.name;
     }
     // 目录里后来出现的 PNG 按时间放在最前面，已有记录沿用手动顺序。
     std::stable_sort(m_entries.begin(), m_entries.end(), [&placements](const Entry &left, const Entry &right) {
@@ -376,7 +495,11 @@ bool CaptureHistory::saveLayout(const QStringList &groups, const QList<Entry> &e
     QSet<QString> names;
     for (const auto &entry : entries) {
         const auto name = entry.file.fileName();
-        order.append(QJsonObject{{QStringLiteral("file"), name}, {QStringLiteral("group"), entry.group}});
+        QJsonObject record{{QStringLiteral("file"), name}, {QStringLiteral("group"), entry.group}};
+        if (!entry.name.isEmpty()) {
+            record.insert(QStringLiteral("name"), entry.name);
+        }
+        order.append(record);
         names.insert(name);
     }
     const QJsonObject layout{{QStringLiteral("groups"), QJsonArray::fromStringList(groups)},

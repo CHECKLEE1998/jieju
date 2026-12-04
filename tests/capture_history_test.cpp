@@ -1,6 +1,7 @@
 #include "history/capture_history.h"
 #include "output/png_files.h"
 
+#include <QAbstractItemModelTester>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -26,6 +27,9 @@ private slots:
     void keepsHistoryWhenMetadataCannotBeSaved();
     void reservesAllGroupNameAndKeepsLegacyGroup();
     void reordersAcrossGroupsWithoutChangingMembership();
+    void limitsNewAndRenamedGroupNames();
+    void keepsPreviouslySavedLongGroups();
+    void batchMovesInSourceOrderAndRollsBackOnFailure();
 };
 
 void CaptureHistoryTest::reloadsOriginalPixelsNewestFirst()
@@ -395,6 +399,118 @@ void CaptureHistoryTest::reordersAcrossGroupsWithoutChangingMembership()
     QCOMPARE(restored.group(restored.index(0, 0)), personal);
     QCOMPARE(restored.group(restored.index(1, 0)), work);
     QVERIFY(restored.group(restored.index(2, 0)).isEmpty());
+}
+
+void CaptureHistoryTest::limitsNewAndRenamedGroupNames()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    const QString maximum = QStringLiteral("甲乙丙丁戊己庚辛");
+    const QString tooLong = maximum + QStringLiteral("壬");
+    QVERIFY(!history.createGroup(tooLong));
+    QVERIFY(history.createGroup(maximum));
+    QVERIFY(!history.renameGroup(maximum, tooLong));
+    QVERIFY(history.renameGroup(maximum, QStringLiteral("1234567\U0001F4F7")));
+}
+
+void CaptureHistoryTest::keepsPreviouslySavedLongGroups()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString longGroup = QStringLiteral("之前保存的一个很长的分组");
+    QString imageName;
+    QString timestamp;
+    {
+        CaptureHistory history(directory.path());
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        const auto row = history.store(image);
+        QVERIFY(row.isValid());
+        imageName = history.file(row).fileName();
+        timestamp = row.data().toString();
+    }
+
+    QFile file(directory.filePath(QStringLiteral(".jieju-history.json")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QJsonObject oldEntry{{QStringLiteral("file"), imageName}, {QStringLiteral("group"), longGroup}};
+    const QJsonObject oldLayout{{QStringLiteral("groups"), QJsonArray{longGroup}},
+                                {QStringLiteral("order"), QJsonArray{oldEntry}}};
+    const auto contents = QJsonDocument(oldLayout).toJson();
+    QCOMPARE(file.write(contents), contents.size());
+    file.close();
+
+    CaptureHistory restored(directory.path());
+    const auto row = restored.index(0, 0);
+    QCOMPARE(restored.groups(), QStringList{longGroup});
+    QCOMPARE(row.data(CaptureHistory::GroupLabelRole).toString(), longGroup);
+    QCOMPARE(row.data().toString(), timestamp);
+    QVERIFY(restored.renameGroup(longGroup, longGroup));
+    QVERIFY(restored.renameGroup(longGroup, QStringLiteral("旧分组")));
+    QCOMPARE(row.data(CaptureHistory::GroupLabelRole).toString(), QStringLiteral("旧分组"));
+    QCOMPARE(restored.file(row).fileName(), imageName);
+}
+
+void CaptureHistoryTest::batchMovesInSourceOrderAndRollsBackOnFailure()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    CaptureHistory history(directory.path());
+    QAbstractItemModelTester tester(&history, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    const QString project = QStringLiteral("项目");
+    QVERIFY(history.createGroup(project));
+    QImage image(8, 8, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    for (int n = 0; n < 5; ++n) {
+        QVERIFY(history.store(image).isValid());
+    }
+
+    const QPersistentModelIndex first = history.index(0, 0);
+    const QPersistentModelIndex second = history.index(1, 0);
+    const QPersistentModelIndex third = history.index(2, 0);
+    const QPersistentModelIndex fourth = history.index(3, 0);
+    const QPersistentModelIndex last = history.index(4, 0);
+    const auto firstFile = history.file(first);
+    const auto thirdFile = history.file(third);
+    QCOMPARE(first.data(CaptureHistory::GroupLabelRole).toString(), CaptureHistory::defaultGroupLabel());
+    QVERIFY(history.moveEntry(last, project));
+    QVERIFY(history.setData(first, QStringLiteral("截图名称"), Qt::EditRole));
+
+    QSignalSpy updates(&history, &CaptureHistory::entryPlacementChanged);
+    QVERIFY(!history.moveEntries({third, first, {}}, project));
+    QVERIFY(!history.moveEntries({third, first}, CaptureHistory::allGroupsLabel()));
+    QCOMPARE(updates.count(), 0);
+    QVERIFY(history.moveEntries({third, first}, project));
+    QCOMPARE(updates.count(), 1);
+    QCOMPARE(second.row(), 0);
+    QCOMPARE(fourth.row(), 1);
+    QCOMPARE(last.row(), 2);
+    QCOMPARE(first.row(), 3);
+    QCOMPARE(third.row(), 4);
+    QCOMPARE(history.file(first), firstFile);
+    QCOMPARE(history.file(third), thirdFile);
+    QCOMPARE(first.data(CaptureHistory::GroupLabelRole).toString(), project);
+    QCOMPARE(third.data(CaptureHistory::GroupLabelRole).toString(), project);
+
+    const CaptureHistory reloaded(directory.path());
+    QCOMPARE(reloaded.file(reloaded.index(3, 0)), firstFile);
+    QCOMPARE(reloaded.file(reloaded.index(4, 0)), thirdFile);
+    QCOMPARE(reloaded.index(3, 0).data().toString(), QStringLiteral("截图名称"));
+    QCOMPARE(reloaded.index(4, 0).data(CaptureHistory::GroupLabelRole).toString(), project);
+
+    const auto metadata = directory.filePath(QStringLiteral(".jieju-history.json"));
+    QVERIFY(QFile::remove(metadata));
+    QVERIFY(QDir().mkdir(metadata));
+    QVERIFY(!history.moveEntries({first, third}, {}));
+    QVERIFY(!history.setData(first, QStringLiteral("无法保存"), Qt::EditRole));
+    QCOMPARE(updates.count(), 1);
+    QCOMPARE(first.row(), 3);
+    QCOMPARE(third.row(), 4);
+    QCOMPARE(history.group(first), project);
+    QCOMPARE(history.group(third), project);
+    QCOMPARE(first.data().toString(), QStringLiteral("截图名称"));
+    QVERIFY(firstFile.exists());
+    QVERIFY(thirdFile.exists());
 }
 
 QTEST_MAIN(CaptureHistoryTest)

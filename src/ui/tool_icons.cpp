@@ -158,6 +158,19 @@ void drawGlyph(QPainter &painter, ToolGlyph glyph)
             path.lineTo(10.6, 10.6);
         }
         break;
+    case ToolGlyph::ColorPicker:
+        path.moveTo(7.1, 6.5);
+        path.lineTo(11.5, 10.9);
+        path.moveTo(8.2, 7.6);
+        path.lineTo(3.1, 12.7);
+        path.lineTo(2.6, 15.4);
+        path.lineTo(5.3, 14.9);
+        path.lineTo(10.4, 9.8);
+        path.moveTo(8.8, 7.1);
+        path.lineTo(12.5, 3.4);
+        path.cubicTo(14.4, 1.5, 16.5, 3.6, 14.6, 5.5);
+        path.lineTo(10.9, 9.2);
+        break;
     case ToolGlyph::Pointer:
         path.moveTo(4.4, 2.6);
         path.quadTo(4.4, 2.1, 5.1, 2.7);

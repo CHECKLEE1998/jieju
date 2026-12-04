@@ -1,4 +1,5 @@
 #include "history_group_tabs.h"
+#include "history_group_name.h"
 #include "history_list.h"
 #include "ui/motion.h"
 #include "ui/tool_icons.h"
@@ -340,6 +341,8 @@ void HistoryGroupTabs::startEditing(int index)
     m_editor = editor;
     editor->setObjectName(QStringLiteral("historyGroupNameEditor"));
     editor->setAccessibleName(tr("分组名称"));
+    editor->setAccessibleDescription(tr("最多 %1 个字符").arg(HistoryGroupName::maximumLength));
+    editor->setValidator(new HistoryGroupName::Validator(editor, group));
     editor->installEventFilter(this);
     connect(editor, &QLineEdit::returnPressed, this, [this] { finishEditing(true); });
     connect(editor, &QLineEdit::textChanged, this, [this] { placeEditor(); });

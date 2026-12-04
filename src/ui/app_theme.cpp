@@ -21,7 +21,9 @@
 
 namespace {
 constexpr auto themeSetting = "appearance/theme";
+constexpr auto accentSetting = "appearance/accent";
 AppTheme currentTheme = AppTheme::Dark;
+AppAccent currentAccent = AppAccent::Blue;
 
 class AppStyle final : public QProxyStyle
 {
@@ -100,7 +102,7 @@ constexpr auto appStyle = R"(
         border-radius: 8px; padding: 0 10px; font-size: 14px;
     }
     QLineEdit#newHistoryGroupName:focus { border-color: palette(link); }
-    QLineEdit#historyGroupNameEditor {
+    QLineEdit#historyGroupNameEditor, QLineEdit#historyEntryNameEditor {
         color: palette(text); background: palette(base); border: 1px solid palette(link);
         border-radius: 6px; padding: 2px 5px;
     }
@@ -173,7 +175,9 @@ constexpr auto appStyle = R"(
     QPushButton#windowClose:focus { border: 1px solid palette(link); }
     QKeySequenceEdit QLineEdit { color: palette(text); background: palette(base);
         border: 1px solid palette(mid); border-radius: 8px; padding: 8px 11px; }
-    QKeySequenceEdit QLineEdit:focus { border-color: palette(link); }
+    QLineEdit#screenshotFilenamePrefix { color: palette(text); background: palette(base);
+        border: 1px solid palette(mid); border-radius: 8px; padding: 0 11px; min-height: 38px; }
+    QKeySequenceEdit QLineEdit:focus, QLineEdit#screenshotFilenamePrefix:focus { border-color: palette(link); }
     QToolTip { color: palette(window-text); background: palette(alternate-base); border: 1px solid palette(mid); }
 )";
 
@@ -193,16 +197,75 @@ constexpr RoleColors colors[] = {
     {QPalette::PlaceholderText, "#aaaeb8", "#566478"},
     {QPalette::Button, "#34363e", "#e1e8f1"},
     {QPalette::ButtonText, "#eeeff2", "#182536"},
-    {QPalette::Light, "#293549", "#eaf2fd"},
-    {QPalette::Midlight, "#334662", "#d8e7fb"},
     {QPalette::Mid, "#50525c", "#aebdce"},
     {QPalette::Dark, "#2c2e35", "#cbd7e6"},
-    {QPalette::Highlight, "#395578", "#c3dbf9"},
-    {QPalette::HighlightedText, "#f2f3f5", "#172f4d"},
-    {QPalette::Link, "#86b7ff", "#245fae"},
     {QPalette::ToolTipBase, "#303239", "#f8fafd"},
     {QPalette::ToolTipText, "#eeeff2", "#182536"}
 };
+
+struct ThemeColors
+{
+    const char *dark;
+    const char *light;
+
+    QColor color(AppTheme theme) const { return QColor(theme == AppTheme::Dark ? dark : light); }
+};
+
+struct AccentColors
+{
+    AppAccent accent;
+    const char *id;
+    ThemeColors outline;
+    ThemeColors hover;
+    ThemeColors selected;
+    ThemeColors highlight;
+    const char *lightHighlightedText;
+};
+
+constexpr AccentColors accents[] = {
+    {AppAccent::Blue, "blue", {"#86b7ff", "#245fae"}, {"#293549", "#eaf2fd"},
+     {"#334662", "#d8e7fb"}, {"#395578", "#c3dbf9"}, "#172f4d"},
+    {AppAccent::Red, "red", {"#e5a0a5", "#92454e"}, {"#3b2e34", "#f8edf0"},
+     {"#503740", "#f3dce0"}, {"#704650", "#edc8cf"}, "#552630"},
+    {AppAccent::Green, "green", {"#97c9ae", "#32684f"}, {"#2c3a35", "#e9f3ed"},
+     {"#334b40", "#d6eadc"}, {"#405e4e", "#bcdccb"}, "#204332"},
+    {AppAccent::Yellow, "yellow", {"#e0bd78", "#7d5a24"}, {"#3c3529", "#f8f1e3"},
+     {"#4f432e", "#f0e4cb"}, {"#655335", "#e9d5a6"}, "#49351a"}
+};
+
+const AccentColors &accentColors(AppAccent accent)
+{
+    for (const auto &entry : accents) {
+        if (entry.accent == accent) {
+            return entry;
+        }
+    }
+    return accents[0];
+}
+
+AppAccent storedAccent(const QString &id)
+{
+    for (const auto &entry : accents) {
+        if (id == QLatin1String(entry.id)) {
+            return entry.accent;
+        }
+    }
+    return AppAccent::Blue;
+}
+
+void applyInteractionColors(QPalette &palette, AppTheme theme, AppAccent choice)
+{
+    const auto &accent = accentColors(choice);
+    const QColor outline = accent.outline.color(theme);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    palette.setColor(QPalette::Accent, outline);
+#endif
+    palette.setColor(QPalette::Link, outline);
+    palette.setColor(QPalette::Light, accent.hover.color(theme));
+    palette.setColor(QPalette::Midlight, accent.selected.color(theme));
+    palette.setColor(QPalette::Highlight, accent.highlight.color(theme));
+    palette.setColor(QPalette::HighlightedText, QColor(theme == AppTheme::Dark ? "#f2f3f5" : accent.lightHighlightedText));
+}
 
 #ifdef Q_OS_WIN
 void updateBackdropScheme(HWND window)
@@ -225,6 +288,7 @@ void applyAppearance(QApplication &app, AppTheme theme)
     for (const auto &color : colors) {
         palette.setColor(color.role, QColor(dark ? color.dark : color.light));
     }
+    applyInteractionColors(palette, theme, currentAccent);
     const QColor disabled(dark ? "#828793" : "#68768a");
     for (const auto role : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText}) {
         palette.setColor(QPalette::Disabled, role, disabled);
@@ -260,7 +324,9 @@ void applyAppTheme(QApplication &app)
 #endif
     font.setPointSize(10);
     app.setFont(font);
-    const auto stored = QSettings().value(QLatin1String(themeSetting)).toString();
+    const QSettings settings;
+    const auto stored = settings.value(QLatin1String(themeSetting)).toString();
+    currentAccent = storedAccent(settings.value(QLatin1String(accentSetting)).toString());
     applyAppearance(app, stored == QStringLiteral("light") ? AppTheme::Light : AppTheme::Dark);
 }
 
@@ -277,6 +343,36 @@ void setAppTheme(AppTheme theme)
     QSettings().setValue(QLatin1String(themeSetting),
                          theme == AppTheme::Light ? QStringLiteral("light") : QStringLiteral("dark"));
     applyAppearance(*qApp, theme);
+}
+
+AppAccent appAccent()
+{
+    return currentAccent;
+}
+
+void setAppAccent(AppAccent accent)
+{
+    const auto &colors = accentColors(accent);
+    if (colors.accent == currentAccent) {
+        return;
+    }
+    currentAccent = colors.accent;
+    QSettings().setValue(QLatin1String(accentSetting), QString::fromLatin1(colors.id));
+    auto palette = qApp->palette();
+    applyInteractionColors(palette, currentTheme, currentAccent);
+    qApp->setPalette(palette);
+    // Qt 会缓存样式表解析出的颜色，刷新已应用样式的控件。
+    for (auto *widget : QApplication::allWidgets()) {
+        if (widget->testAttribute(Qt::WA_StyleSheet) && widget->testAttribute(Qt::WA_WState_Polished)) {
+            widget->style()->polish(widget);
+        }
+        widget->update();
+    }
+}
+
+QColor appAccentColor(AppAccent accent, AppTheme theme)
+{
+    return accentColors(accent).outline.color(theme);
 }
 
 bool enableWindowBackdrop(QWidget &window)

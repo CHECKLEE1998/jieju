@@ -8,35 +8,45 @@
 #include <QPainterPath>
 #include <QVBoxLayout>
 
-#include <array>
+#include <algorithm>
 #include <optional>
 
 namespace {
 std::optional<QPoint> bubblePosition(const QRect &bounds, const QSize &size,
-                                     const QPoint &pointer, const QRect &toolbar)
+                                    const QPoint &pointer, const QList<QRect> &occupied)
 {
     if (size.width() > bounds.width() || size.height() > bounds.height()) {
         return std::nullopt;
     }
-    constexpr int gap = 18;
+    const int gap = size.width() <= 120 ? 8 : 18;
     const QRect pointerArea(pointer - QPoint(6, 6), QSize(13, 13));
-    const QRect reserved = toolbar.isEmpty() ? QRect() : toolbar.adjusted(-7, -7, 7, 7);
-    const std::array<QPoint, 8> candidates = {
+    QList<QPoint> candidates{
         pointer + QPoint(gap, gap),
         pointer + QPoint(-size.width() - gap, gap),
         pointer + QPoint(gap, -size.height() - gap),
-        pointer + QPoint(-size.width() - gap, -size.height() - gap),
-        QPoint(pointer.x() + gap, reserved.bottom() + 1),
-        QPoint(pointer.x() + gap, reserved.top() - size.height()),
-        QPoint(reserved.right() + 1, pointer.y() + gap),
-        QPoint(reserved.left() - size.width(), pointer.y() + gap)
+        pointer + QPoint(-size.width() - gap, -size.height() - gap)
     };
-
+    QList<QRect> reserved;
+    for (const QRect &widget : occupied) {
+        const QRect obstacle = widget.adjusted(-7, -7, 7, 7);
+        reserved.append(obstacle);
+        candidates.append({
+            QPoint(pointer.x() + gap, obstacle.bottom() + 1),
+            QPoint(pointer.x() + gap, obstacle.top() - size.height()),
+            QPoint(obstacle.right() + 1, pointer.y() + gap),
+            QPoint(obstacle.left() - size.width(), pointer.y() + gap),
+            QPoint(obstacle.right() + 1, pointer.y() - size.height() - gap),
+            QPoint(obstacle.left() - size.width(), pointer.y() - size.height() - gap)
+        });
+    }
     for (const QPoint &candidate : candidates) {
         const QPoint position(qBound(bounds.left(), candidate.x(), bounds.right() - size.width() + 1),
                               qBound(bounds.top(), candidate.y(), bounds.bottom() - size.height() + 1));
         const QRect bubble(position, size);
-        if (!bubble.intersects(pointerArea) && !bubble.intersects(reserved)) {
+        if (!bubble.intersects(pointerArea)
+            && std::none_of(reserved.cbegin(), reserved.cend(), [&bubble](const QRect &obstacle) {
+                return bubble.intersects(obstacle);
+            })) {
             return position;
         }
     }
@@ -44,54 +54,45 @@ std::optional<QPoint> bubblePosition(const QRect &bounds, const QSize &size,
 }
 }
 
-class ColorMagnifier final : public QWidget
+ColorMagnifier::ColorMagnifier(QWidget *parent, int height) : QWidget(parent)
 {
-public:
-    explicit ColorMagnifier(QWidget *parent) : QWidget(parent)
-    {
-        setObjectName(QStringLiteral("colorMagnifier"));
-        setFixedHeight(104);
+    setFixedHeight(height);
+}
+
+void ColorMagnifier::setSample(const QImage &desktop, const QPoint &pixel)
+{
+    // 保留指针像素在取样区域中心，靠近屏幕边缘时补齐区域。
+    m_sample = desktop.copy(QRect(pixel - QPoint(8, 4), QSize(17, 9)));
+    update();
+}
+
+void ColorMagnifier::paintEvent(QPaintEvent *)
+{
+    if (m_sample.isNull()) {
+        return;
     }
 
-    void setSample(const QImage &desktop, const QPoint &pixel)
-    {
-        // 保留指针像素在取样区域中心，靠近屏幕边缘时补齐区域。
-        m_sample = desktop.copy(QRect(pixel - QPoint(8, 4), QSize(17, 9)));
-        update();
-    }
+    QPainter painter(this);
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(rect()), 6, 6);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setClipPath(clip);
+    painter.fillRect(rect(), QColor("#16171a"));
 
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        if (m_sample.isNull()) {
-            return;
-        }
+    QSizeF size(m_sample.size());
+    size.scale(QSizeF(this->size()), Qt::KeepAspectRatio);
+    QRectF image(QPointF(), size);
+    image.moveCenter(QRectF(rect()).center());
+    painter.drawImage(image, m_sample);
 
-        QPainter painter(this);
-        QPainterPath clip;
-        clip.addRoundedRect(QRectF(rect()), 6, 6);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setClipPath(clip);
-        painter.fillRect(rect(), QColor("#16171a"));
-
-        QSizeF size(m_sample.size());
-        size.scale(QSizeF(this->size()), Qt::KeepAspectRatio);
-        QRectF image(QPointF(), size);
-        image.moveCenter(QRectF(rect()).center());
-        painter.drawImage(image, m_sample);
-
-        const QSizeF pixel(image.width() / m_sample.width(), image.height() / m_sample.height());
-        QRectF target(QPointF(), pixel);
-        target.moveCenter(image.center());
-        painter.setPen(QPen(QColor("#16171a"), 3));
-        painter.drawRect(target);
-        painter.setPen(QPen(QColor("#f2f2f4"), 1));
-        painter.drawRect(target);
-    }
-
-private:
-    QImage m_sample;
-};
+    const QSizeF pixel(image.width() / m_sample.width(), image.height() / m_sample.height());
+    QRectF target(QPointF(), pixel);
+    target.moveCenter(image.center());
+    painter.setPen(QPen(QColor("#16171a"), 3));
+    painter.drawRect(target);
+    painter.setPen(QPen(QColor("#f2f2f4"), 1));
+    painter.drawRect(target);
+}
 
 QString colorValue(const QColor &color, ColorFormat format)
 {
@@ -128,6 +129,7 @@ ColorBubble::ColorBubble(QWidget *parent)
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(10, 9, 10, 9);
     layout->setSpacing(3);
+    m_magnifier->setObjectName(QStringLiteral("colorMagnifier"));
     layout->addWidget(m_magnifier);
     layout->addSpacing(3);
     m_coordinates->setObjectName(QStringLiteral("colorCoordinates"));
@@ -138,6 +140,7 @@ ColorBubble::ColorBubble(QWidget *parent)
     m_hint->setObjectName(QStringLiteral("colorHint"));
     m_hint->setProperty("secondaryText", true);
     m_hint->setForegroundRole(QPalette::PlaceholderText);
+    m_hint->setWordWrap(true);
     m_hint->setText(tr("C 拾取颜色  ·  Tab 切换格式"));
     layout->addWidget(m_hint);
     layout->addSpacing(2);
@@ -148,6 +151,7 @@ ColorBubble::ColorBubble(QWidget *parent)
     m_swatch->setAutoFillBackground(true);
     sample->addWidget(m_swatch);
     m_value->setObjectName(QStringLiteral("colorValue"));
+    m_value->setWordWrap(true);
     sample->addWidget(m_value, 1);
     layout->addLayout(sample);
 
@@ -155,7 +159,7 @@ ColorBubble::ColorBubble(QWidget *parent)
 }
 
 void ColorBubble::showSample(const QPoint &pointer, const QPoint &pixel, const QImage &desktop,
-                             ColorFormat format, bool copied, const QRect &toolbar)
+                             ColorFormat format, bool copied, bool picking, const QList<QRect> &occupied)
 {
     const QColor color = desktop.pixelColor(pixel);
     auto palette = m_swatch->palette();
@@ -165,22 +169,34 @@ void ColorBubble::showSample(const QPoint &pointer, const QPoint &pixel, const Q
     }
     m_value->setText(colorValue(color, format));
     m_coordinates->setText(tr("X %1   Y %2").arg(pixel.x()).arg(pixel.y()));
-    m_hint->setText(copied ? tr("已复制  ·  Tab 切换格式") : tr("C 拾取颜色  ·  Tab 切换格式"));
+    if (copied) {
+        m_hint->setText(tr("已复制  ·  Tab 切换格式"));
+    } else {
+        m_hint->setText(picking ? tr("单击或 C 取色  ·  Tab 切换") : tr("C 拾取颜色  ·  Tab 切换格式"));
+    }
 
     constexpr int inset = 5;
     const QRect bounds = parentWidget()->rect().adjusted(inset, inset, -inset, -inset);
-    const QSize preferred = sizeHint();
-    resize(qMin(228, qMax(1, bounds.width())), preferred.height());
-    auto position = bubblePosition(bounds, size(), pointer, toolbar);
-    if (!position && preferred.width() < width()) {
-        resize(preferred);
-        position = bubblePosition(bounds, size(), pointer, toolbar);
+    for (const QSize &variant : {QSize(228, 104), QSize(184, 76), QSize(120, 36)}) {
+        const int width = qMin(variant.width(), bounds.width());
+        if (width <= 0) {
+            break;
+        }
+        if (variant.width() <= 120) {
+            m_hint->setText(copied ? tr("已复制 · Tab")
+                : picking ? tr("单击 / C · Tab") : tr("C 取色 · Tab"));
+        }
+        m_magnifier->setFixedHeight(variant.height());
+        const QSize desired(width, qMax(sizeHint().height(), layout()->heightForWidth(width)));
+        const auto position = bubblePosition(bounds, desired, pointer, occupied);
+        if (position) {
+            resize(desired);
+            m_magnifier->setSample(desktop, pixel);
+            move(*position);
+            show();
+            raise();
+            return;
+        }
     }
-    if (!position) {
-        hide();
-        return;
-    }
-    m_magnifier->setSample(desktop, pixel);
-    move(*position);
-    show();
+    hide();
 }

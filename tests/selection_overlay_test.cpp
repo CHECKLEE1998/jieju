@@ -1,4 +1,5 @@
 #include "capture/selection_overlay.h"
+#include "capture/color_palette_panel.h"
 #include "capture/selection_toolbar.h"
 #include "capture/capture_toolbar_settings.h"
 #include "ui/motion.h"
@@ -16,6 +17,7 @@
 #include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMimeData>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -45,6 +47,13 @@ void dragSelection(SelectionOverlay &overlay, const QPoint &start, const QPoint 
     QTest::mousePress(&overlay, Qt::LeftButton, {}, start);
     QTest::mouseMove(&overlay, end);
     QTest::mouseRelease(&overlay, Qt::LeftButton, {}, end);
+}
+
+void sendPointerMove(SelectionOverlay &overlay, const QPoint &position)
+{
+    QMouseEvent move(QEvent::MouseMove, position, overlay.mapToGlobal(position),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&overlay, &move);
 }
 
 void sendToolEnter(SelectionOverlay &overlay, QPushButton *button)
@@ -107,6 +116,12 @@ private slots:
     void cancelsOnRightButtonRelease_data();
     void cancelsOnRightButtonRelease();
     void copiesColorUnderCursor();
+    void collectsOrderedPaletteOfOriginalPixels();
+    void savesPickedColorsThroughSaveActions_data();
+    void savesPickedColorsThroughSaveActions();
+    void wrapsLongColorCards();
+    void sharesColorSamplesAcrossOverlays();
+    void keepsPaletteAndBubbleClearOnNarrowScreen();
     void keepsCaptureToolbarCompact();
     void hidesContinueByDefault();
     void removesHiddenToolsFromTheToolbarLayout();
@@ -345,6 +360,277 @@ void SelectionOverlayTest::copiesColorUnderCursor()
     QCOMPARE(value->text(), QStringLiteral("#00FF00"));
     QCOMPARE(captured.size(), 0);
     QVERIFY(overlay.isVisible());
+}
+
+void SelectionOverlayTest::collectsOrderedPaletteOfOriginalPixels()
+{
+    QImage desktop(760, 510, QImage::Format_RGB32);
+    desktop.fill(Qt::white);
+    QPainter painter(&desktop);
+    painter.fillRect(QRect(490, 80, 180, 190), QColor("#2361AC"));
+    painter.end();
+
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop);
+    overlay.resize(desktop.size());
+    overlay.show();
+    overlay.activateWindow();
+    QCoreApplication::processEvents();
+    QSignalSpy selectionReady(&overlay, &SelectionOverlay::selectionReady);
+    dragSelection(overlay, QPoint(95, 100), QPoint(475, 265));
+    QCOMPARE(selectionReady.size(), 1);
+
+    auto *picker = overlay.findChild<QPushButton *>(QStringLiteral("colorPickerSelection"));
+    QVERIFY(picker && picker->isVisible() && !picker->icon().isNull());
+    QCOMPARE(picker->accessibleName(), QStringLiteral("配色拾取"));
+    QTest::mouseClick(picker, Qt::LeftButton);
+    auto *panel = overlay.findChild<QWidget *>(QStringLiteral("colorPalettePanel"));
+    auto *live = overlay.findChild<QWidget *>(QStringLiteral("paletteLiveMagnifier"));
+    auto *values = overlay.findChild<QListView *>(QStringLiteral("paletteSamples"));
+    auto *bubble = overlay.findChild<QWidget *>(QStringLiteral("colorBubble"));
+    auto *hoveredColor = overlay.findChild<QLabel *>(QStringLiteral("colorValue"));
+    auto *liveColor = overlay.findChild<QLabel *>(QStringLiteral("paletteLiveValue"));
+    QVERIFY(panel && panel->isVisible() && live && values && bubble && hoveredColor && liveColor);
+    QCOMPARE(values->model()->rowCount(), 0);
+
+    const QPoint whitePixel(235, 160);
+    sendPointerMove(overlay, whitePixel);
+    QVERIFY(bubble->isVisible());
+    QCOMPARE(hoveredColor->text(), QStringLiteral("#FFFFFF"));
+    QCOMPARE(liveColor->text(), QStringLiteral("#FFFFFF"));
+    const QImage whitePreview = live->grab().toImage();
+    QTest::mouseClick(&overlay, Qt::LeftButton, {}, whitePixel);
+    QCOMPARE(values->model()->rowCount(), 1);
+    const QModelIndex whiteSwatch = values->model()->index(0, 0);
+    QCOMPARE(whiteSwatch.data().toString(), QStringLiteral("#FFFFFF"));
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("#FFFFFF"));
+    QTRY_VERIFY(!panel->graphicsEffect() || !panel->graphicsEffect()->isEnabled());
+    const QRect whiteRow = values->visualRect(whiteSwatch);
+    const QImage renderedSwatch = values->viewport()->grab().toImage();
+    const auto swatchColor = [&renderedSwatch, &whiteRow](int x) {
+        return renderedSwatch.pixelColor(
+            (QPointF(whiteRow.left() + x, whiteRow.center().y()) * renderedSwatch.devicePixelRatio()).toPoint());
+    };
+    QCOMPARE(swatchColor(12), QColor(Qt::white));
+    QVERIFY(swatchColor(2).lightness() < 245);
+
+    const QPoint bluePixel(510, 220);
+    sendPointerMove(overlay, bluePixel);
+    QVERIFY(live->grab().toImage() != whitePreview);
+    QCOMPARE(values->model()->rowCount(), 1);
+    QCOMPARE(values->model()->index(0, 0).data().toString(), QStringLiteral("#FFFFFF"));
+    QTest::keyClick(&overlay, Qt::Key_Tab);
+    QCOMPARE(liveColor->text(), QStringLiteral("rgb(35, 97, 172)"));
+    QTest::keyClick(&overlay, Qt::Key_C);
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("rgb(35, 97, 172)"));
+    QCOMPARE(values->model()->rowCount(), 2);
+    QCOMPARE(values->model()->index(1, 0).data().toString(), QStringLiteral("#2361AC"));
+    QCOMPARE(selectionReady.size(), 1);
+
+    auto *rectangle = overlay.findChild<QPushButton *>(QStringLiteral("rectangleAnnotation"));
+    QVERIFY(rectangle);
+    QTest::mouseClick(rectangle, Qt::LeftButton);
+    QVERIFY(!panel->isVisible() && !picker->isChecked() && rectangle->isChecked());
+    QTest::mouseClick(picker, Qt::LeftButton);
+    QVERIFY(panel->isVisible() && !rectangle->isChecked());
+    QCOMPARE(values->model()->rowCount(), 2);
+
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    QVERIFY(confirm && confirm->isVisible());
+    QCOMPARE(confirm->toolTip(), QStringLiteral("保存并复制色卡（Enter）"));
+    QTest::mouseClick(confirm, Qt::LeftButton);
+    QCOMPARE(captured.size(), 1);
+    const QImage card = captured.first().first().value<QImage>();
+    QCOMPARE(card.size(), QSize(720, 440));
+    QCOMPARE(card.pixelColor(524, 280), QColor("#2361AC"));
+    QCOMPARE(card.pixelColor(196, 280), QColor(Qt::white));
+    QCOMPARE(card.pixelColor(8, 280), QColor("#f3f3f3"));
+    QCOMPARE(card.pixelColor(0, 0), QColor("#f3f3f3"));
+    QCOMPARE(QApplication::clipboard()->image(), card);
+}
+
+void SelectionOverlayTest::savesPickedColorsThroughSaveActions_data()
+{
+    QTest::addColumn<QString>("buttonName");
+    QTest::newRow("enter") << QString();
+    QTest::newRow("download") << QStringLiteral("downloadSelection");
+    QTest::newRow("directory") << QStringLiteral("saveSelectionToDirectory");
+}
+
+void SelectionOverlayTest::savesPickedColorsThroughSaveActions()
+{
+    QFETCH(QString, buttonName);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto palette = std::make_shared<ColorPaletteModel>();
+    const QList<QColor> colors{QColor("#1c4563"), QColor("#d8d8d8"), QColor("#fff6f6"), QColor("#08e5b8")};
+    QImage desktop(760, 510, QImage::Format_RGB32);
+    desktop.fill(Qt::yellow);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop, {}, palette);
+    overlay.resize(desktop.size());
+    overlay.show();
+    overlay.activateWindow();
+    QCoreApplication::processEvents();
+    dragSelection(overlay, QPoint(100, 105), QPoint(430, 245));
+    auto *picker = overlay.findChild<QPushButton *>(QStringLiteral("colorPickerSelection"));
+    QVERIFY(picker && picker->isVisible());
+    picker->click();
+    for (const auto &color : colors) {
+        palette->addSample(color);
+    }
+
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QSignalSpy stored(&overlay, &SelectionOverlay::savedToDirectory);
+    QImage card;
+    if (buttonName.isEmpty()) {
+        QTest::keyClick(&overlay, Qt::Key_Return);
+        QTRY_COMPARE(captured.size(), 1);
+        card = captured.first().first().value<QImage>();
+        QCOMPARE(QApplication::clipboard()->image(), card);
+        const auto urls = QApplication::clipboard()->mimeData()->urls();
+        QCOMPARE(urls.size(), 1);
+        QCOMPARE(QImage(urls.first().toLocalFile()).convertToFormat(card.format()), card);
+    } else {
+        auto *button = overlay.findChild<QPushButton *>(buttonName);
+        QVERIFY(button && button->isVisible());
+        if (buttonName == QStringLiteral("downloadSelection")) {
+            const bool usedWidgetDialogs = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+            QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+            const auto restoreDialogs = qScopeGuard([usedWidgetDialogs] {
+                QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, usedWidgetDialogs);
+            });
+            const auto path = directory.filePath(QStringLiteral("色卡.png"));
+            QTimer::singleShot(0, &overlay, [&] {
+                if (auto *dialog = overlay.findChild<QFileDialog *>()) {
+                    dialog->selectFile(path);
+                    QMetaObject::invokeMethod(dialog, "accept");
+                }
+            });
+            button->click();
+            card.load(path);
+            QVERIFY(button->isVisible());
+            QVERIFY(stored.isEmpty());
+        } else {
+            const auto setting = QStringLiteral("output/screenshotDirectory");
+            QSettings().setValue(setting, directory.path());
+            const auto restoreSettings = qScopeGuard([setting] { QSettings().remove(setting); });
+            button->click();
+            QCOMPARE(stored.size(), 1);
+            card.load(stored.first().first().toString());
+        }
+        QVERIFY(captured.isEmpty());
+    }
+
+    QCOMPARE(card.size(), QSize(720, 440));
+    const QList<int> columnCenters{114, 278, 442, 606};
+    for (qsizetype index = 0; index < colors.size(); ++index) {
+        const int center = columnCenters.at(index);
+        QCOMPARE(card.pixelColor(center, 144), colors.at(index));
+        QCOMPARE(card.pixelColor(center, 280), colors.at(index));
+        QCOMPARE(card.pixelColor(center, 60), QColor(Qt::white));
+        bool hasLabel = false;
+        for (int y = 75; y < 100; ++y) {
+            for (int x = center - 42; x < center + 42; ++x) {
+                hasLabel = hasLabel || card.pixelColor(x, y).lightness() < 100;
+            }
+        }
+        QVERIFY(hasLabel);
+    }
+    QCOMPARE(card.pixelColor(8, 280), QColor("#f3f3f3"));
+    QCOMPARE(card.pixelColor(360, 20), QColor("#f3f3f3"));
+    QVERIFY(card.pixelColor(32, 405) != colors.first());
+}
+
+void SelectionOverlayTest::wrapsLongColorCards()
+{
+    ColorPaletteModel palette;
+    QVERIFY(palette.renderCard().isNull());
+    const QList<QColor> colors{Qt::red, Qt::green, Qt::blue, Qt::white, Qt::yellow, Qt::cyan};
+    for (const auto &color : colors) {
+        palette.addSample(color);
+    }
+    const QImage card = palette.renderCard();
+    QCOMPARE(card.size(), QSize(720, 816));
+    QCOMPARE(card.pixelColor(114, 280), colors.at(0));
+    QCOMPARE(card.pixelColor(606, 280), colors.at(3));
+    QCOMPARE(card.pixelColor(196, 600), colors.at(4));
+    QCOMPARE(card.pixelColor(524, 600), colors.at(5));
+}
+
+void SelectionOverlayTest::sharesColorSamplesAcrossOverlays()
+{
+    auto palette = std::make_shared<ColorPaletteModel>();
+    QImage firstScreen(540, 460, QImage::Format_RGB32);
+    firstScreen.fill(Qt::white);
+    QImage secondScreen(firstScreen.size(), firstScreen.format());
+    secondScreen.fill(Qt::green);
+    SelectionOverlay first(QGuiApplication::primaryScreen(), firstScreen, {}, palette);
+    SelectionOverlay second(QGuiApplication::primaryScreen(), secondScreen, {}, palette);
+    first.resize(firstScreen.size());
+    second.resize(secondScreen.size());
+    first.show();
+    second.show();
+    dragSelection(first, QPoint(55, 120), QPoint(310, 265));
+    second.clearSelection(true);
+    auto *picker = first.findChild<QPushButton *>(QStringLiteral("colorPickerSelection"));
+    auto *firstPanel = first.findChild<QWidget *>(QStringLiteral("colorPalettePanel"));
+    auto *secondPanel = second.findChild<QWidget *>(QStringLiteral("colorPalettePanel"));
+    auto *secondToolbar = second.findChild<QWidget *>(QStringLiteral("selectionTools"));
+    QVERIFY(picker && picker->isVisible() && firstPanel && secondPanel && secondToolbar);
+    QSignalSpy selectionReady(&second, &SelectionOverlay::selectionReady);
+    QTest::mouseClick(picker, Qt::LeftButton);
+    QVERIFY(firstPanel->isVisible() && secondPanel->isVisible());
+    QTest::mouseClick(&first, Qt::LeftButton, {}, QPoint(132, 139));
+    QTest::mouseClick(&second, Qt::LeftButton, {}, QPoint(133, 140));
+    QCOMPARE(palette->rowCount(), 2);
+    QCOMPARE(palette->index(0, 0).data().toString(), QStringLiteral("#FFFFFF"));
+    QCOMPARE(palette->index(1, 0).data().toString(), QStringLiteral("#00FF00"));
+    QVERIFY(selectionReady.isEmpty() && !secondToolbar->isVisible());
+
+    QTest::mouseClick(picker, Qt::LeftButton);
+    QVERIFY(!firstPanel->isVisible() && !secondPanel->isVisible());
+    QCOMPARE(palette->rowCount(), 2);
+}
+
+void SelectionOverlayTest::keepsPaletteAndBubbleClearOnNarrowScreen()
+{
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(240, 480);
+    overlay.show();
+    overlay.activateWindow();
+    QCoreApplication::processEvents();
+    dragSelection(overlay, QPoint(57, 101), QPoint(185, 244));
+
+    auto *toolbar = overlay.findChild<QWidget *>(QStringLiteral("selectionTools"));
+    auto *picker = overlay.findChild<QPushButton *>(QStringLiteral("colorPickerSelection"));
+    QVERIFY(toolbar && picker && picker->isVisible());
+    QTest::mouseClick(picker, Qt::LeftButton);
+    auto *panel = overlay.findChild<QWidget *>(QStringLiteral("colorPalettePanel"));
+    auto *live = overlay.findChild<QWidget *>(QStringLiteral("paletteLiveMagnifier"));
+    auto *values = overlay.findChild<QListView *>(QStringLiteral("paletteSamples"));
+    auto *bubble = overlay.findChild<QWidget *>(QStringLiteral("colorBubble"));
+    const auto boundsText = [](const QWidget *widget) {
+        const QRect bounds = widget->geometry();
+        return QStringLiteral("%1,%2/%3×%4").arg(bounds.x()).arg(bounds.y())
+            .arg(bounds.width()).arg(bounds.height());
+    };
+    auto *editor = overlay.findChild<QWidget *>(QStringLiteral("selectionSizeEditor"));
+    QVERIFY(panel && live && values && bubble && editor);
+    QVERIFY2(panel->isVisible(), qPrintable(QStringLiteral("overlay %1; toolbar %2; size editor %3; active %4")
+        .arg(boundsText(&overlay), boundsText(toolbar), boundsText(editor)).arg(picker->isChecked())));
+    QVERIFY(overlay.rect().contains(panel->geometry()));
+    QVERIFY(!toolbar->geometry().intersects(panel->geometry()));
+    QVERIFY(live->mapTo(panel, QPoint()).y() < values->mapTo(panel, QPoint()).y());
+    sendPointerMove(overlay, QPoint(42, 100));
+    QVERIFY(bubble->isVisible());
+    QVERIFY(overlay.rect().contains(bubble->geometry()));
+    QVERIFY(!toolbar->geometry().intersects(bubble->geometry()));
+    QVERIFY(!panel->geometry().intersects(bubble->geometry()));
+
+    QSignalSpy cancelled(&overlay, &SelectionOverlay::cancelled);
+    QTest::keyClick(&overlay, Qt::Key_Escape);
+    QCOMPARE(cancelled.size(), 1);
+    QVERIFY(!panel->isVisible() && !bubble->isVisible());
 }
 
 void SelectionOverlayTest::hidesContinueByDefault()

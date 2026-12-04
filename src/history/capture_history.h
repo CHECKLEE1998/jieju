@@ -13,11 +13,15 @@ class CaptureHistory final : public QAbstractListModel
     Q_OBJECT
 
 public:
+    enum Role { GroupLabelRole = Qt::UserRole + 1 };
+
     explicit CaptureHistory(const QString &directory, QObject *parent = nullptr);
 
     int rowCount(const QModelIndex &parent = {}) const override;
     bool removeRows(int row, int count, const QModelIndex &parent = {}) override;
     QVariant data(const QModelIndex &index, int role) const override;
+    Qt::ItemFlags flags(const QModelIndex &index) const override;
+    bool setData(const QModelIndex &index, const QVariant &value, int role) override;
     QModelIndex store(const QImage &image);
     QFileInfo file(const QModelIndex &index) const;
     QImage image(const QModelIndex &index) const;
@@ -32,6 +36,7 @@ public:
     bool moveGroup(const QString &name, qsizetype destination);
     bool moveEntry(const QModelIndex &index, const QString &targetGroup, const QModelIndex &before = {});
     bool reorderEntry(const QModelIndex &index, const QModelIndex &before = {});
+    bool moveEntries(const QModelIndexList &indexes, const QString &targetGroup);
 
 signals:
     void entryPlacementChanged();
@@ -42,6 +47,7 @@ private:
     {
         QFileInfo file;
         QString group;
+        QString name;
     };
 
     bool containsIndex(const QModelIndex &index) const;

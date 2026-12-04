@@ -1,26 +1,102 @@
 #include "png_files.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSettings>
 #include <QTemporaryFile>
+
+#include <limits>
+
+namespace {
+constexpr auto filenamePrefixSetting = "output/filenamePrefix";
+constexpr int maxPrefixLength = 255 - (1 + 8 + 1 + 20 + 4);
+
+bool validFilenamePrefix(const QString &prefix)
+{
+    static const QRegularExpression invalidCharacters(QStringLiteral(R"([<>:"/\\|?*\x00-\x1f])"));
+    static const QRegularExpression deviceName(QStringLiteral(R"(\A(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *\.)"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    return !prefix.isEmpty() && prefix.size() <= maxPrefixLength
+        && !invalidCharacters.match(prefix).hasMatch() && !deviceName.match(prefix).hasMatch();
+}
+
+QString generatedPrefix(const QString &filename)
+{
+    static const QRegularExpression pattern(QStringLiteral(R"(\A(.+)-[0-9]{8}-[0-9]+\.png\z)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    const QString prefix = pattern.match(filename).captured(1);
+    return validFilenamePrefix(prefix) ? prefix : QString();
+}
+}
+
+QString PngFiles::filenamePrefix()
+{
+    QSettings settings;
+    settings.setFallbacksEnabled(false);
+    const QString prefix = settings.value(QLatin1String(filenamePrefixSetting)).toString().trimmed();
+    return validFilenamePrefix(prefix) ? prefix : QStringLiteral("JieJu");
+}
+
+QString PngFiles::saveFilenamePrefix(const QString &prefix)
+{
+    const QString name = prefix.trimmed();
+    if (!name.isEmpty() && !validFilenamePrefix(name)) {
+        return QCoreApplication::translate("PngFiles", "请输入有效的文件名前缀，避免使用 /、\\、: 等符号。");
+    }
+
+    const auto failure = QCoreApplication::translate("PngFiles", "无法保存默认截图名称。");
+    QSettings settings;
+    settings.setFallbacksEnabled(false);
+    const auto key = QLatin1String(filenamePrefixSetting);
+    const auto previous = settings.value(key);
+    if (settings.status() != QSettings::NoError) {
+        return failure;
+    }
+    if (name.isEmpty()) {
+        settings.remove(key);
+    } else {
+        settings.setValue(key, name);
+    }
+    settings.sync();
+    if (settings.status() == QSettings::NoError) {
+        return {};
+    }
+    if (previous.isValid()) {
+        settings.setValue(key, previous);
+    } else {
+        settings.remove(key);
+    }
+    settings.sync();
+    return failure;
+}
+
+bool PngFiles::isGeneratedName(const QString &filename)
+{
+    return !generatedPrefix(filename).isEmpty();
+}
 
 QString PngFiles::suggestedName(const QDir &directory, const QFileInfo &source)
 {
-    static const QRegularExpression pattern(QStringLiteral(R"(\AJieJu-[0-9]{8}-[0-9]+\.png\z)"));
     const QString original = source.fileName();
-    if (pattern.match(original).hasMatch() && !directory.exists(original)) {
+    const QString sourcePrefix = generatedPrefix(original);
+    if (!sourcePrefix.isEmpty() && !directory.exists(original)) {
         return original;
     }
 
     const QDate date = source.lastModified().date();
-    const QString prefix = QStringLiteral("JieJu-%1-")
-        .arg((date.isValid() ? date : QDate::currentDate()).toString(QStringLiteral("yyyyMMdd")));
+    const QString stem = sourcePrefix.isEmpty() ? filenamePrefix() : sourcePrefix;
+    const QString prefix = stem + u'-'
+        + (date.isValid() ? date : QDate::currentDate()).toString(QStringLiteral("yyyyMMdd")) + u'-';
     const QDir current(directory.absolutePath());
-    const auto names = current.entryList({prefix + QStringLiteral("*.png")}, QDir::Files);
+    const auto names = current.entryList({QStringLiteral("*.png")}, QDir::Files, QDir::Unsorted);
     quint64 highest = 0;
     for (const QString &name : names) {
+        if (!name.startsWith(prefix, Qt::CaseInsensitive) || name.size() <= prefix.size() + 4) {
+            continue;
+        }
         bool numeric = false;
         const auto sequence = QStringView(name).sliced(prefix.size(), name.size() - prefix.size() - 4)
             .toULongLong(&numeric);
@@ -28,7 +104,12 @@ QString PngFiles::suggestedName(const QDir &directory, const QFileInfo &source)
             highest = qMax(highest, sequence);
         }
     }
-    return QStringLiteral("%1%2.png").arg(prefix).arg(highest + 1, 3, 10, QLatin1Char('0'));
+    quint64 sequence = highest < std::numeric_limits<quint64>::max() ? highest + 1 : 1;
+    QString filename;
+    do {
+        filename = prefix + QString::number(sequence++).rightJustified(3, u'0') + QStringLiteral(".png");
+    } while (current.exists(filename));
+    return filename;
 }
 
 QString PngFiles::saveNew(const QDir &directory, const QImage &image)

@@ -13,6 +13,7 @@
 #include <QWidget>
 
 #include <array>
+#include <memory>
 #include <optional>
 
 class QScreen;
@@ -24,6 +25,8 @@ class QLineEdit;
 class QPainter;
 class QPushButton;
 class AnnotationOptions;
+class ColorPaletteModel;
+class ColorPalettePanel;
 class SelectionSizeEditor;
 class SelectionToolbar;
 class TextRecognitionPanel;
@@ -33,7 +36,8 @@ class SelectionOverlay final : public QWidget
     Q_OBJECT
 
 public:
-    SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF> windowTargets = {});
+    SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF> windowTargets = {},
+                     std::shared_ptr<ColorPaletteModel> colorPalette = {});
     void clearSelection(bool selectionOnAnotherScreen = false);
     void setColorFormat(ColorFormat format);
 
@@ -68,8 +72,11 @@ private:
     void downloadSelection();
     void saveSelectionToDirectory();
     QImage renderSelection();
+    bool hasColorCardToSave() const;
+    QImage renderSaveImage();
     void cancelSelection();
     void setAnnotationTool(AnnotationTool tool);
+    void updateAnnotationButtons();
     void finishAnnotation(const QMouseEvent *event);
     void updateAnnotationOptions();
     void removeAnnotation();
@@ -84,6 +91,9 @@ private:
     void copyColor();
     void copyColorAt(const QPointF &position);
     void updateColorBubble(bool copied = false);
+    void updateColorPicking(bool picking);
+    void updateColorPalette();
+    bool isColorPickerControlAt(const QPoint &position) const;
     void updateSelectionCursor();
     void drawSelectionFrame(QPainter &painter, const QRectF &selection) const;
     QRect pixelAt(const QPointF &position) const;
@@ -130,6 +140,8 @@ private:
     QLabel *m_toolHint;
     SelectionSizeEditor *m_sizeEditor;
     ColorBubble *m_colorBubble;
+    std::shared_ptr<ColorPaletteModel> m_colorPalette;
+    ColorPalettePanel *m_colorPalettePanel;
     QButtonGroup *m_annotationButtons;
     AnnotationOptions *m_options;
     QLineEdit *m_textEditor;
@@ -141,6 +153,7 @@ private:
     int m_redactionColumns = 0;
     QLabel *m_redactionStatus = nullptr;
     QPushButton *m_mosaicButton = nullptr;
+    QPushButton *m_colorPickerButton = nullptr;
     QPushButton *m_scrollButton = nullptr;
     QPushButton *m_saveToDirectoryButton = nullptr;
     QList<QPushButton *> m_captureActions;

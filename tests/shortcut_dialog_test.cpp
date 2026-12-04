@@ -1,16 +1,21 @@
+#include "capture/capture_toolbar_settings.h"
+#include "output/png_files.h"
 #include "output/screenshot_directory.h"
 #include "settings/launch_on_startup.h"
 #include "settings/shortcut_dialog.h"
+#include "ui/app_theme.h"
 #include "update/app_updater.h"
 
 #include <QAccessible>
 #include <QCheckBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFrame>
 #include <QHelpEvent>
 #include <QKeySequenceEdit>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QScopeGuard>
@@ -19,9 +24,21 @@
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantAnimation>
 #include <QtTest>
 #include <algorithm>
+
+class ProjectUrlProbe final : public QObject
+{
+    Q_OBJECT
+
+public:
+    QUrl opened;
+
+public slots:
+    void receive(const QUrl &url) { opened = url; }
+};
 
 class ShortcutDialogTest final : public QObject
 {
@@ -35,6 +52,10 @@ private slots:
     void opensOneSidebarHintOnTheLeft();
     void buildsQuotedBackgroundCommandFromAnAbsolutePath();
     void changesScreenshotDirectoryWithoutClosingSettings();
+    void showsSidebarFocusOnlyForKeyboardNavigation();
+    void appliesAccentFromAppearanceSettings();
+    void editsDefaultScreenshotFilename();
+    void opensTheGitHubProjectFromAbout();
 };
 
 void ShortcutDialogTest::switchesSettingsPagesWithoutResizingOrEditingShortcut()
@@ -184,7 +205,7 @@ void ShortcutDialogTest::configuresCaptureToolbar()
     QVERIFY(page);
     QTRY_VERIFY(page->isVisible());
     const auto switches = page->findChildren<QCheckBox *>();
-    QCOMPARE(switches.size(), 15);
+    QCOMPARE(switches.size(), qsizetype(CaptureToolbarSettings::items().size()));
     auto *continueSwitch = page->findChild<QCheckBox *>(QStringLiteral("continueSelectionSwitch"));
     auto *arrowSwitch = page->findChild<QCheckBox *>(QStringLiteral("arrowAnnotationSwitch"));
     auto *cancelSwitch = page->findChild<QCheckBox *>(QStringLiteral("cancelSelectionSwitch"));
@@ -379,6 +400,141 @@ void ShortcutDialogTest::changesScreenshotDirectoryWithoutClosingSettings()
         return label->isVisible() && label->toolTip() == QDir::toNativeSeparators(selected)
             && label->text().contains(u'…');
     }));
+}
+
+void ShortcutDialogTest::showsSidebarFocusOnlyForKeyboardNavigation()
+{
+    applyAppTheme(*qApp);
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.show();
+    dialog.activateWindow();
+    QTRY_VERIFY(dialog.isActiveWindow());
+    QCOMPARE(dialog.height(), qMin(400, dialog.screen()->availableGeometry().height() - 24));
+    auto *editor = dialog.findChild<QKeySequenceEdit *>(QStringLiteral("shortcutEditor"));
+    auto *appearance = dialog.findChild<QPushButton *>(QStringLiteral("settingsAppearance"));
+    QVERIFY(editor && appearance);
+    editor->setFocus(Qt::TabFocusReason);
+    QTest::mouseClick(appearance, Qt::LeftButton);
+    QVERIFY(appearance->isChecked());
+    const auto border = [appearance] {
+        const auto image = appearance->grab().toImage();
+        return image.pixelColor(image.width() / 2, 0);
+    };
+    const QColor accent = appearance->palette().color(QPalette::Link);
+    QVERIFY(border() != accent);
+    appearance->clearFocus();
+    appearance->setFocus(Qt::TabFocusReason);
+    QTRY_COMPARE(border(), accent);
+    QTest::mouseClick(appearance, Qt::LeftButton);
+    QVERIFY(border() != accent);
+}
+
+void ShortcutDialogTest::appliesAccentFromAppearanceSettings()
+{
+    QTemporaryDir settings;
+    QVERIFY(settings.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("JiejuShortcutDialogTest"));
+    applyAppTheme(*qApp);
+
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.setPage(ShortcutDialog::Page::Appearance);
+    dialog.show();
+    auto *blue = dialog.findChild<QPushButton *>(QStringLiteral("blueAccent"));
+    auto *red = dialog.findChild<QPushButton *>(QStringLiteral("redAccent"));
+    auto *green = dialog.findChild<QPushButton *>(QStringLiteral("greenAccent"));
+    auto *yellow = dialog.findChild<QPushButton *>(QStringLiteral("yellowAccent"));
+    QVERIFY(blue && red && green && yellow && blue->isChecked());
+    for (auto *swatch : {blue, red, green, yellow}) {
+        QVERIFY(swatch->text().isEmpty());
+        QVERIFY(!swatch->toolTip().isEmpty());
+        QCOMPARE(swatch->toolTip(), swatch->accessibleName());
+    }
+    QVERIFY(red->isVisible() && !red->icon().isNull());
+    const auto redBefore = red->icon().pixmap(red->iconSize()).toImage();
+    QTest::mouseClick(red, Qt::LeftButton);
+    QCOMPARE(appAccent(), AppAccent::Red);
+    QCOMPARE(dialog.palette().color(QPalette::Link), appAccentColor(AppAccent::Red, AppTheme::Dark));
+    QVERIFY(red->isChecked() && !blue->isChecked());
+    QVERIFY(red->icon().pixmap(red->iconSize()).toImage() != redBefore);
+
+    ShortcutDialog reopened(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    QVERIFY(reopened.findChild<QPushButton *>(QStringLiteral("redAccent"))->isChecked());
+}
+
+void ShortcutDialogTest::editsDefaultScreenshotFilename()
+{
+    QTemporaryDir settings;
+    QVERIFY(settings.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("JiejuShortcutDialogTest"));
+
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.setPage(ShortcutDialog::Page::Directories);
+    dialog.show();
+    auto *prefix = dialog.findChild<QLineEdit *>(QStringLiteral("screenshotFilenamePrefix"));
+    auto *example = dialog.findChild<QLabel *>(QStringLiteral("screenshotFilenameExample"));
+    auto *save = dialog.findChild<QPushButton *>(QStringLiteral("saveScreenshotFilenamePrefix"));
+    QVERIFY(prefix && example && save && prefix->isVisible());
+    QCOMPARE(prefix->text(), QStringLiteral("JieJu"));
+    prefix->setText(QStringLiteral("  工作截图  "));
+    QVERIFY(example->text().contains(QStringLiteral("工作截图-")));
+    QTest::mouseClick(save, Qt::LeftButton);
+    QCOMPARE(prefix->text(), QStringLiteral("工作截图"));
+    QCOMPARE(PngFiles::filenamePrefix(), prefix->text());
+    QVERIFY(PngFiles::suggestedName(QDir(settings.path())).startsWith(QStringLiteral("工作截图-")));
+
+    prefix->setText(QStringLiteral("无效/名称"));
+    QTest::mouseClick(save, Qt::LeftButton);
+    QVERIFY(!example->isVisible());
+    QCOMPARE(PngFiles::filenamePrefix(), QStringLiteral("工作截图"));
+    prefix->clear();
+    QTest::keyClick(prefix, Qt::Key_Return);
+    QCOMPARE(PngFiles::filenamePrefix(), QStringLiteral("JieJu"));
+    QVERIFY(example->isVisible());
+    QVERIFY(dialog.isVisible());
+}
+
+void ShortcutDialogTest::opensTheGitHubProjectFromAbout()
+{
+    QTemporaryDir settings;
+    QVERIFY(settings.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("JiejuShortcutDialogTest"));
+    applyAppTheme(*qApp);
+    AppUpdater updater;
+    ShortcutDialog dialog(defaultCaptureShortcut(), updater, [](const QKeySequence &) { return QString(); });
+    dialog.setPage(ShortcutDialog::Page::About);
+    dialog.show();
+    auto *link = dialog.findChild<QPushButton *>(QStringLiteral("openGitHubProject"));
+    QVERIFY(link && link->isVisible());
+    QVERIFY(link->text().isEmpty());
+    QVERIFY(link->toolTip().contains(QStringLiteral("GitHub")));
+    QCOMPARE(link->accessibleName(), link->toolTip());
+    const auto darkIcon = link->icon().pixmap(link->iconSize()).toImage();
+    QVERIFY(!darkIcon.isNull());
+
+    setAppTheme(AppTheme::Light);
+    const auto lightIcon = link->icon().pixmap(link->iconSize()).toImage();
+    QVERIFY(!lightIcon.isNull() && darkIcon != lightIcon);
+
+    ProjectUrlProbe probe;
+    const auto scheme = QStringLiteral("https");
+    QDesktopServices::setUrlHandler(scheme, &probe, "receive");
+    const auto unsetHandler = qScopeGuard([scheme] { QDesktopServices::unsetUrlHandler(scheme); });
+    const auto project = QUrl(QStringLiteral("https://github.com/CHECKLEE1998/jieju"));
+    QTest::mouseClick(link, Qt::LeftButton);
+    QCOMPARE(probe.opened, project);
+    probe.opened.clear();
+    link->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(link, Qt::Key_Space);
+    QCOMPARE(probe.opened, project);
 }
 
 QTEST_MAIN(ShortcutDialogTest)

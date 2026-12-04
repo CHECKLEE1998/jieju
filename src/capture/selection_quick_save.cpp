@@ -9,7 +9,7 @@
 
 void SelectionOverlay::saveSelectionToDirectory()
 {
-    const QImage image = renderSelection();
+    const QImage image = renderSaveImage();
     if (image.isNull()) {
         return;
     }
@@ -37,7 +37,7 @@ void SelectionOverlay::saveSelectionToDirectory()
 
     const QString path = PngFiles::saveNew(QDir(directory), image);
     if (path.isEmpty()) {
-        showError(tr("无法保存截图，请在设置中更换截图存储目录。"));
+        showError(tr("无法保存 PNG，请在设置中更换截图存储目录。"));
         return;
     }
 

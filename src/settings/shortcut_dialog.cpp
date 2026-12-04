@@ -2,6 +2,7 @@
 #include "capture/capture_toolbar_settings.h"
 #include "global_capture_shortcut.h"
 #include "launch_on_startup.h"
+#include "output/png_files.h"
 #include "output/screenshot_directory.h"
 #include "ui/app_theme.h"
 #include "ui/motion.h"
@@ -13,11 +14,13 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCoreApplication>
+#include <QDate>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QKeySequenceEdit>
@@ -34,6 +37,7 @@
 #include <QSignalBlocker>
 #include <QStackedLayout>
 #include <QStackedWidget>
+#include <QStyleOptionButton>
 #include <QToolTip>
 #include <QUrl>
 #include <QVariantAnimation>
@@ -109,6 +113,49 @@ protected:
     }
 };
 
+class SettingsTabButton final : public QPushButton
+{
+public:
+    using QPushButton::QPushButton;
+
+protected:
+    void focusInEvent(QFocusEvent *event) override
+    {
+        const auto reason = event->reason();
+        if (reason != Qt::ActiveWindowFocusReason) {
+            m_keyboardFocus = reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason
+                || reason == Qt::ShortcutFocusReason;
+        }
+        QPushButton::focusInEvent(event);
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        m_keyboardFocus = false;
+        QPushButton::mousePressEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (!m_keyboardFocus) {
+            m_keyboardFocus = true;
+            update();
+        }
+        QPushButton::keyPressEvent(event);
+    }
+
+    void initStyleOption(QStyleOptionButton *option) const override
+    {
+        QPushButton::initStyleOption(option);
+        if (!m_keyboardFocus) {
+            option->state &= ~QStyle::State_HasFocus;
+        }
+    }
+
+private:
+    bool m_keyboardFocus = false;
+};
+
 class SettingsSidebar final : public QWidget
 {
 public:
@@ -132,7 +179,7 @@ public:
 
     QPushButton *addTab(const QString &title, const QString &name, ToolGlyph glyph)
     {
-        auto *button = new QPushButton(this);
+        auto *button = new SettingsTabButton(this);
         button->setObjectName(name);
         button->setProperty("settingsTab", true);
         button->setFixedSize(tabWidth, tabHeight);
@@ -455,6 +502,98 @@ protected:
 private:
     ToolGlyph m_glyph;
 };
+
+class AccentSwatchButton final : public QPushButton
+{
+public:
+    AccentSwatchButton(AppAccent accent, QWidget *parent)
+        : QPushButton(parent), m_accent(accent)
+    {
+        setFixedSize(40, 34);
+        setIconSize(QSize(swatchSize, swatchSize));
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::TabFocus);
+        setProperty("settingsTab", true);
+        setAutoDefault(false);
+        setCheckable(true);
+        setChecked(appAccent() == accent);
+        connect(this, &QPushButton::toggled, this, [this] { updateSwatch(); });
+        updateSwatch();
+    }
+
+protected:
+    void changeEvent(QEvent *event) override
+    {
+        QPushButton::changeEvent(event);
+        if (event->type() == QEvent::PaletteChange) {
+            updateSwatch();
+        }
+    }
+
+private:
+    void updateSwatch()
+    {
+        QPixmap swatch(swatchSize * 2, swatchSize * 2);
+        swatch.setDevicePixelRatio(2.0);
+        swatch.fill(Qt::transparent);
+        QPainter painter(&swatch);
+        const auto theme = appTheme();
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(appAccentColor(m_accent, theme));
+        painter.drawRoundedRect(QRectF(0.5, 0.5, swatchSize - 1, swatchSize - 1), 4, 4);
+        if (isChecked()) {
+            const QColor ink = theme == AppTheme::Dark ? QColor("#25262b") : QColor(Qt::white);
+            painter.setPen(QPen(ink, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const QPointF tick[] = {{5.5, 10.0}, {8.6, 13.1}, {14.5, 6.9}};
+            painter.drawPolyline(tick, 3);
+        }
+        painter.end();
+        setIcon(QIcon(swatch));
+    }
+
+    static constexpr int swatchSize = 20;
+    AppAccent m_accent;
+};
+
+class GitHubLinkButton final : public QPushButton
+{
+public:
+    explicit GitHubLinkButton(QWidget *parent) : QPushButton(parent)
+    {
+        setObjectName(QStringLiteral("openGitHubProject"));
+        setProperty("settingsTab", true);
+        setFixedSize(40, 40);
+        setIconSize(QSize(toolIconSize, toolIconSize));
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::TabFocus);
+        setAutoDefault(false);
+        const auto description = ShortcutDialog::tr("在 GitHub 查看截居");
+        setToolTip(description);
+        setAccessibleName(description);
+        updateIcon();
+        connect(this, &QPushButton::clicked, this, [] {
+            QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/CHECKLEE1998/jieju")));
+        });
+    }
+
+protected:
+    void changeEvent(QEvent *event) override
+    {
+        QPushButton::changeEvent(event);
+        if (event->type() == QEvent::PaletteChange) {
+            updateIcon();
+        }
+    }
+
+private:
+    void updateIcon()
+    {
+        setIcon(QIcon(appTheme() == AppTheme::Dark
+                     ? QStringLiteral(":/branding/GitHub_Invertocat_White.png")
+                     : QStringLiteral(":/branding/GitHub_Invertocat_Black.png")));
+    }
+};
 }
 
 QKeySequence defaultCaptureShortcut()
@@ -535,6 +674,9 @@ ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater
     setPage(Page::Shortcuts);
 
     adjustSize();
+    constexpr int preferredHeight = 400;
+    const int workHeight = screen()->availableGeometry().height();
+    resize(width(), qMax(minimumHeight(), qMin(preferredHeight, workHeight - 24)));
     m_acrylic = enableWindowBackdrop(*this);
     applyCustomWindowFrame(*this, false);
     m_editor->setFocus(Qt::OtherFocusReason);
@@ -620,6 +762,25 @@ QWidget *ShortcutDialog::createAppearancePage()
     addTheme(AppTheme::Light, tr("浅色"), QStringLiteral("lightTheme"));
     connect(themes, &QButtonGroup::idClicked, this, [](int id) { setAppTheme(static_cast<AppTheme>(id)); });
     layout->addLayout(appearance);
+
+    auto *accentRow = new QHBoxLayout;
+    accentRow->addWidget(settingsTitle(tr("主题色"), page), 1);
+    auto *accents = new QButtonGroup(page);
+    const auto addAccent = [page, accentRow, accents](AppAccent accent, const QString &text, const QString &name) {
+        auto *button = new AccentSwatchButton(accent, page);
+        button->setObjectName(name);
+        const auto description = tr("%1主题色").arg(text);
+        button->setAccessibleName(description);
+        button->setToolTip(description);
+        accents->addButton(button, static_cast<int>(accent));
+        accentRow->addWidget(button);
+    };
+    addAccent(AppAccent::Blue, tr("蓝色"), QStringLiteral("blueAccent"));
+    addAccent(AppAccent::Red, tr("红色"), QStringLiteral("redAccent"));
+    addAccent(AppAccent::Green, tr("绿色"), QStringLiteral("greenAccent"));
+    addAccent(AppAccent::Yellow, tr("黄色"), QStringLiteral("yellowAccent"));
+    connect(accents, &QButtonGroup::idClicked, this, [](int id) { setAppAccent(static_cast<AppAccent>(id)); });
+    layout->addLayout(accentRow);
 
 #ifdef Q_OS_WIN
     layout->addSpacing(8);
@@ -741,6 +902,63 @@ QWidget *ShortcutDialog::createDirectoriesPage()
         }
     });
 
+    layout->addSpacing(8);
+    auto *filenameRow = new QHBoxLayout;
+    auto *filenameLabel = settingsTitle(tr("默认截图名称"), page);
+    auto *prefix = new QLineEdit(PngFiles::filenamePrefix(), page);
+    prefix->setObjectName(QStringLiteral("screenshotFilenamePrefix"));
+    prefix->setAccessibleName(tr("截图文件名前缀"));
+    prefix->setPlaceholderText(QStringLiteral("JieJu"));
+    filenameLabel->setBuddy(prefix);
+    auto *saveName = directoryButton(tr("保存"), QStringLiteral("saveScreenshotFilenamePrefix"), tr("保存截图文件名前缀"));
+    saveName->setMinimumWidth(78);
+    filenameRow->addWidget(filenameLabel);
+    filenameRow->addWidget(prefix, 1);
+    filenameRow->addWidget(saveName);
+    layout->addLayout(filenameRow);
+
+    auto *example = new QLabel(page);
+    example->setObjectName(QStringLiteral("screenshotFilenameExample"));
+    example->setProperty("secondaryText", true);
+    example->setTextFormat(Qt::PlainText);
+    example->setWordWrap(true);
+    auto *filenameError = new QLabel(page);
+    filenameError->setObjectName(QStringLiteral("settingsError"));
+    filenameError->setWordWrap(true);
+    auto *nameMessages = new QStackedLayout;
+    nameMessages->addWidget(example);
+    nameMessages->addWidget(filenameError);
+    layout->addLayout(nameMessages);
+
+    const auto updateExample = [this, prefix, example] {
+        const QString typed = prefix->text().trimmed();
+        QString shown = typed.isEmpty() ? QStringLiteral("JieJu") : typed;
+        if (shown.size() > 20) {
+            shown = shown.left(20) + u'…';
+        }
+        example->setText(tr("示例 %1-%2-001.png。留空恢复 JieJu。")
+                         .arg(shown, QDate::currentDate().toString(QStringLiteral("yyyyMMdd"))));
+    };
+    const auto savePrefix = [this, prefix, saveName, nameMessages, filenameError] {
+        const QString error = PngFiles::saveFilenamePrefix(prefix->text());
+        if (!error.isEmpty()) {
+            filenameError->setText(error);
+            nameMessages->setCurrentWidget(filenameError);
+            return;
+        }
+        prefix->setText(PngFiles::filenamePrefix());
+        nameMessages->setCurrentIndex(0);
+        saveName->setText(tr("已保存"));
+    };
+    connect(saveName, &QPushButton::clicked, page, savePrefix);
+    connect(prefix, &QLineEdit::returnPressed, page, savePrefix);
+    connect(prefix, &QLineEdit::textChanged, page, [this, saveName, nameMessages, updateExample] {
+        updateExample();
+        nameMessages->setCurrentIndex(0);
+        saveName->setText(tr("保存"));
+    });
+    updateExample();
+
     layout->addStretch();
     return page;
 }
@@ -820,10 +1038,16 @@ QWidget *ShortcutDialog::createAboutPage(AppUpdater &updater)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(10);
 
-    layout->addWidget(settingsTitle(tr("截居"), page));
+    auto *identity = new QVBoxLayout;
+    identity->setSpacing(4);
+    identity->addWidget(settingsTitle(tr("截居"), page));
     auto *version = new QLabel(tr("当前版本 %1").arg(QCoreApplication::applicationVersion()), page);
     version->setObjectName(QStringLiteral("settingsHint"));
-    layout->addWidget(version);
+    identity->addWidget(version);
+    auto *projectRow = new QHBoxLayout;
+    projectRow->addLayout(identity, 1);
+    projectRow->addWidget(new GitHubLinkButton(page), 0, Qt::AlignVCenter);
+    layout->addLayout(projectRow);
 
 #ifdef Q_OS_WIN
     layout->addSpacing(8);

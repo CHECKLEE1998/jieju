@@ -1,4 +1,5 @@
 #include "desktop_capture.h"
+#include "color_palette_panel.h"
 #include "scroll_capture.h"
 #include "selection_overlay.h"
 #include "window_targets.h"
@@ -40,6 +41,7 @@ void DesktopCapture::selectRegion()
 
     SelectionOverlay *activeOverlay = nullptr;
     const QPoint pointer = QCursor::pos();
+    const auto colorPalette = std::make_shared<ColorPaletteModel>();
 
     // 先抓取所有屏幕，再显示遮罩，避免遮罩出现在另一块屏幕的截图中。
     for (QScreen *screen : QGuiApplication::screens()) {
@@ -48,7 +50,8 @@ void DesktopCapture::selectRegion()
             continue;
         }
 
-        auto overlay = std::make_unique<SelectionOverlay>(screen, std::move(image), screenshotWindowTargets(screen));
+        auto overlay = std::make_unique<SelectionOverlay>(screen, std::move(image),
+                                                          screenshotWindowTargets(screen), colorPalette);
         connect(overlay.get(), &SelectionOverlay::selectionReady, this, [this, selected = overlay.get()] {
             for (const auto &other : m_overlays) {
                 if (other.get() != selected) {

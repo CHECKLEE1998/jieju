@@ -10,7 +10,7 @@
 namespace CaptureToolbarSettings {
 enum class Tool {
     Pointer, Text, Rectangle, Ellipse, Line, Mosaic, Arrow, ExtractText,
-    Scroll, Pin, DownloadPng, SaveToDirectory, Cancel, Confirm, Continue, Count
+    ColorPicker, Scroll, Pin, DownloadPng, SaveToDirectory, Cancel, Confirm, Continue, Count
 };
 
 struct Item {

@@ -39,6 +39,11 @@ private slots:
     void composesInSelectionOrderWithTransparentPadding();
     void swapsDraggedImagesInTheOutput_data();
     void swapsDraggedImagesInTheOutput();
+    void matchesOriginalRatiosInCurrentOrder_data();
+    void matchesOriginalRatiosInCurrentOrder();
+    void matchesWithinSideLimit_data();
+    void matchesWithinSideLimit();
+    void matchesWithinPixelLimit();
     void proportionallyResizesOnlyTheFocusedImage();
     void oversizedLayoutCanBeCorrected();
     void keepsSavedImageWithinHistoryReaderLimit();
@@ -145,6 +150,117 @@ void StitchDialogTest::swapsDraggedImagesInTheOutput()
     QCOMPARE(dialog.result(), int(QDialog::Accepted));
     QCOMPARE(colorBounds(dialog.resultImage(), qRgb(0, 0, 255)), blueBounds);
     QCOMPARE(colorBounds(dialog.resultImage(), qRgb(255, 0, 0)), redBounds);
+}
+
+void StitchDialogTest::matchesOriginalRatiosInCurrentOrder_data()
+{
+    QTest::addColumn<QString>("firstDirection");
+    QTest::addColumn<QString>("matchedDirection");
+    QTest::addColumn<QRect>("blue");
+    QTest::addColumn<QRect>("green");
+    QTest::addColumn<QRect>("red");
+
+    QTest::newRow("horizontal") << QStringLiteral("stitchVertical") << QStringLiteral("stitchHorizontal")
+                                << QRect(0, 0, 60, 30) << QRect(60, 0, 10, 30) << QRect(70, 0, 60, 30);
+    QTest::newRow("vertical") << QStringLiteral("stitchHorizontal") << QStringLiteral("stitchVertical")
+                              << QRect(0, 0, 30, 15) << QRect(0, 15, 30, 90) << QRect(0, 105, 30, 15);
+}
+
+void StitchDialogTest::matchesOriginalRatiosInCurrentOrder()
+{
+    QFETCH(QString, firstDirection);
+    QFETCH(QString, matchedDirection);
+    QFETCH(QRect, blue);
+    QFETCH(QRect, green);
+    QFETCH(QRect, red);
+
+    StitchDialog dialog({solidImage(QSize(120, 60), Qt::red), solidImage(QSize(30, 90), Qt::green),
+                         solidImage(QSize(60, 30), Qt::blue)});
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    auto *match = dialog.findChild<QPushButton *>(QStringLiteral("stitchMatchSize"));
+    auto *first = dialog.findChild<QAbstractButton *>(firstDirection);
+    auto *second = dialog.findChild<QAbstractButton *>(matchedDirection);
+    auto *preview = dialog.findChild<QWidget *>(QStringLiteral("stitchPreview"));
+    auto *save = dialog.findChild<QPushButton *>(QStringLiteral("stitchSave"));
+    QVERIFY(match && match->isVisible() && match->isEnabled() && first && second && preview && save);
+    QCOMPARE(match->text(), QStringLiteral("自动匹配大小"));
+
+    first->click();
+    const QImage original = preview->grab().toImage();
+    const QRect previewRed = colorBounds(original, qRgb(255, 0, 0));
+    const QRect previewBlue = colorBounds(original, qRgb(0, 0, 255));
+    QVERIFY(!previewRed.isEmpty() && !previewBlue.isEmpty());
+    const QPoint from = (QPointF(previewRed.center()) / original.devicePixelRatio()).toPoint();
+    const QPoint to = (QPointF(previewBlue.center()) / original.devicePixelRatio()).toPoint();
+    QTest::mousePress(preview, Qt::LeftButton, {}, from);
+    QTest::mouseMove(preview, to);
+    QTest::mouseRelease(preview, Qt::LeftButton, {}, to);
+
+    match->click();
+    second->click();
+    match->click();
+    save->click();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.resultImage().rect(), blue.united(green).united(red));
+    QCOMPARE(colorBounds(dialog.resultImage(), qRgb(0, 0, 255)), blue);
+    QCOMPARE(colorBounds(dialog.resultImage(), qRgb(0, 255, 0)), green);
+    QCOMPARE(colorBounds(dialog.resultImage(), qRgb(255, 0, 0)), red);
+}
+
+void StitchDialogTest::matchesWithinSideLimit_data()
+{
+    QTest::addColumn<int>("originalHeight");
+    QTest::addColumn<QSize>("matched");
+    QTest::newRow("integer height") << 2 << QSize(17000, 1);
+    QTest::newRow("one-pixel height") << 1 << QSize(32000, 1);
+}
+
+void StitchDialogTest::matchesWithinSideLimit()
+{
+    QFETCH(int, originalHeight);
+    QFETCH(QSize, matched);
+    const QSize originalSize(17000, originalHeight);
+    StitchDialog dialog({solidImage(originalSize, Qt::red), solidImage(originalSize, Qt::blue)});
+    auto *horizontal = dialog.findChild<QAbstractButton *>(QStringLiteral("stitchHorizontal"));
+    auto *match = dialog.findChild<QPushButton *>(QStringLiteral("stitchMatchSize"));
+    auto *save = dialog.findChild<QPushButton *>(QStringLiteral("stitchSave"));
+    auto *error = dialog.findChild<QLabel *>(QStringLiteral("stitchError"));
+    QVERIFY(horizontal && match && save && error);
+    horizontal->click();
+    QVERIFY(!save->isEnabled());
+    match->click();
+    QVERIFY(save->isEnabled() && error->text().isEmpty());
+    save->click();
+    QCOMPARE(dialog.resultImage().size(), matched);
+    QCOMPARE(colorBounds(dialog.resultImage(), qRgb(255, 0, 0)), QRect(0, 0, matched.width() / 2, 1));
+    QCOMPARE(colorBounds(dialog.resultImage(), qRgb(0, 0, 255)),
+             QRect(matched.width() / 2, 0, matched.width() / 2, 1));
+}
+
+void StitchDialogTest::matchesWithinPixelLimit()
+{
+    struct AllocationLimitGuard {
+        int original = QImageReader::allocationLimit();
+        ~AllocationLimitGuard() { QImageReader::setAllocationLimit(original); }
+    } restore;
+    QImageReader::setAllocationLimit(1);
+
+    StitchDialog dialog({solidImage(QSize(650, 420), Qt::red), solidImage(QSize(600, 480), Qt::green)});
+    auto *horizontal = dialog.findChild<QAbstractButton *>(QStringLiteral("stitchHorizontal"));
+    auto *match = dialog.findChild<QPushButton *>(QStringLiteral("stitchMatchSize"));
+    auto *save = dialog.findChild<QPushButton *>(QStringLiteral("stitchSave"));
+    QVERIFY(horizontal && match && save);
+    horizontal->click();
+    QVERIFY(!save->isEnabled());
+    match->click();
+    QVERIFY(save->isEnabled());
+    save->click();
+
+    const QImage &result = dialog.resultImage();
+    QCOMPARE(result.size(), QSize(853, 305));
+    QCOMPARE(colorBounds(result, qRgb(255, 0, 0)), QRect(0, 0, 472, 305));
+    QCOMPARE(colorBounds(result, qRgb(0, 255, 0)), QRect(472, 0, 381, 305));
 }
 
 void StitchDialogTest::proportionallyResizesOnlyTheFocusedImage()

@@ -22,6 +22,8 @@ constexpr Items toolbarItems{{
     {"arrowAnnotation", ToolGlyph::Arrow, QT_TRANSLATE_NOOP("SelectionOverlay", "箭头"),
      QT_TRANSLATE_NOOP("SelectionOverlay", "绘制箭头（先点尾部，再点尖端）")},
     {"extractSelectionText", ToolGlyph::ExtractText, QT_TRANSLATE_NOOP("SelectionOverlay", "提取文字")},
+    {"colorPickerSelection", ToolGlyph::ColorPicker, QT_TRANSLATE_NOOP("SelectionOverlay", "配色拾取"),
+     QT_TRANSLATE_NOOP("SelectionOverlay", "配色拾取（单击或 C）")},
     {"scrollSelection", ToolGlyph::ScrollCapture, QT_TRANSLATE_NOOP("SelectionOverlay", "长截图")},
     {"pinSelection", ToolGlyph::Pin, QT_TRANSLATE_NOOP("SelectionOverlay", "贴到桌面"),
      QT_TRANSLATE_NOOP("SelectionOverlay", "贴到桌面（P）")},

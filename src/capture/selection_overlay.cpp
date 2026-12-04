@@ -1,6 +1,7 @@
 #include "selection_overlay.h"
 #include "annotation_options.h"
 #include "capture_region.h"
+#include "color_palette_panel.h"
 #include "capture_toolbar_settings.h"
 #include "selection_size_editor.h"
 #include "selection_toolbar.h"
@@ -78,13 +79,16 @@ QPushButton *selectionButton(SelectionToolbar *toolbar, Tool tool, const QColor 
 }
 }
 
-SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF> windowTargets)
+SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF> windowTargets,
+                                   std::shared_ptr<ColorPaletteModel> colorPalette)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       m_desktop(std::move(desktop)),
       m_toolbar(new SelectionToolbar(this)),
       m_toolHint(new QLabel(this)),
       m_sizeEditor(new SelectionSizeEditor(this)),
       m_colorBubble(new ColorBubble(this)),
+      m_colorPalette(colorPalette ? std::move(colorPalette) : std::make_shared<ColorPaletteModel>()),
+      m_colorPalettePanel(new ColorPalettePanel(*m_colorPalette, this)),
       m_annotationButtons(new QButtonGroup(this)),
       m_options(new AnnotationOptions(m_toolbar)),
       m_textEditor(new QLineEdit(this)),
@@ -134,6 +138,8 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     addAnnotation(AnnotationTool::Arrow);
     m_toolbar->addSeparator();
     auto *extract = makeButton(Tool::ExtractText);
+    m_colorPickerButton = makeButton(Tool::ColorPicker);
+    m_colorPickerButton->setCheckable(true);
     m_scrollButton = makeButton(Tool::Scroll);
     auto *pin = makeButton(Tool::Pin);
     auto *download = makeButton(Tool::DownloadPng);
@@ -141,8 +147,9 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     auto *cancel = makeButton(Tool::Cancel, QColor(light ? "#b31f36" : "#ff8b90"));
     auto *confirm = makeButton(Tool::Confirm, QColor(light ? "#147344" : "#79e5ad"));
     auto *keepGoing = makeButton(Tool::Continue);
-    m_captureActions = {extract, pin, download, m_saveToDirectoryButton, confirm, keepGoing};
+    m_captureActions = {extract, m_colorPickerButton, pin, download, m_saveToDirectoryButton, confirm, keepGoing};
     m_toolbar->addButton(extract);
+    m_toolbar->addButton(m_colorPickerButton);
     m_toolbar->addButton(m_scrollButton);
     m_toolbar->addAdjacentButtons({pin, download, m_saveToDirectoryButton});
     m_toolbar->addButton(cancel);
@@ -161,11 +168,13 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     connect(m_textEditor, &QLineEdit::returnPressed, this, &SelectionOverlay::commitText);
     connect(m_sizeEditor, &SelectionSizeEditor::resizeRequested, this, &SelectionOverlay::resizeSelection);
     connect(m_annotationButtons, &QButtonGroup::idClicked, this, [this](int id) {
+        m_colorPalette->setPicking(false);
         const auto clicked = static_cast<AnnotationTool>(id);
         setAnnotationTool(clicked == m_annotationTool ? AnnotationTool::None : clicked);
         setFocus(Qt::OtherFocusReason);
     });
     connect(m_mosaicButton, &QPushButton::clicked, this, [this](bool checked) {
+        m_colorPalette->setPicking(false);
         if (checked) {
             m_annotations.deselect();
             setAnnotationTool(AnnotationTool::None);
@@ -173,8 +182,19 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
         setRedactionMode(checked);
         setFocus(Qt::OtherFocusReason);
     });
-    connect(extract, &QPushButton::clicked, this, &SelectionOverlay::recognizeSelection);
-    connect(m_scrollButton, &QPushButton::clicked, this, &SelectionOverlay::startScrollCapture);
+    connect(m_colorPickerButton, &QPushButton::clicked, this, [this](bool checked) {
+        m_colorPalette->setPicking(checked);
+        setFocus(Qt::OtherFocusReason);
+    });
+    connect(m_colorPalette.get(), &ColorPaletteModel::pickingChanged, this, &SelectionOverlay::updateColorPicking);
+    connect(extract, &QPushButton::clicked, this, [this] {
+        m_colorPalette->setPicking(false);
+        recognizeSelection();
+    });
+    connect(m_scrollButton, &QPushButton::clicked, this, [this] {
+        m_colorPalette->setPicking(false);
+        startScrollCapture();
+    });
     connect(m_options, &AnnotationOptions::styleChanged, this, [this] {
         if (m_annotations.selectedTool() != AnnotationTool::None) {
             m_annotations.setSelectedStyle(m_options->style());
@@ -199,6 +219,15 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     connect(m_saveToDirectoryButton, &QPushButton::clicked, this, &SelectionOverlay::saveSelectionToDirectory);
     connect(confirm, &QPushButton::clicked, this, [this] { finishSelection(FinishAction::Confirm); });
     connect(keepGoing, &QPushButton::clicked, this, [this] { finishSelection(FinishAction::Continue); });
+    const auto syncConfirmLabel = [this, confirm] {
+        const bool saveCard = hasColorCardToSave();
+        const auto &action = CaptureToolbarSettings::item(Tool::Confirm);
+        confirm->setAccessibleName(saveCard ? tr("保存并复制色卡") : action.label());
+        confirm->setToolTip(saveCard ? tr("保存并复制色卡（Enter）") : action.toolTip());
+        updateToolHint();
+    };
+    connect(m_colorPalette.get(), &ColorPaletteModel::pickingChanged, this, syncConfirmLabel);
+    connect(m_colorPalette.get(), &QAbstractItemModel::rowsInserted, this, syncConfirmLabel);
     connect(screen, &QScreen::geometryChanged, this, &SelectionOverlay::cancelSelection);
 
     new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { cancelSelection(); });
@@ -243,6 +272,7 @@ void SelectionOverlay::clearSelection(bool selectionOnAnotherScreen)
     updateRedactionControls();
     m_recognition->dismiss();
     m_toolbar->hide();
+    updateColorPalette();
     updateSelectionCursor();
     updateColorBubble();
     update();
@@ -265,6 +295,18 @@ bool SelectionOverlay::eventFilter(QObject *object, QEvent *event)
                     cancelSelection();
                 }
                 return true;
+            }
+        }
+    }
+
+    if (m_colorPalette->isPicking() && type == QEvent::Enter) {
+        auto *widget = qobject_cast<QWidget *>(object);
+        if (widget && widget->window() == this && widget != this) {
+            const auto *enter = static_cast<QEnterEvent *>(event);
+            const QPoint position = widget->mapTo(this, enter->position().toPoint());
+            if (isColorPickerControlAt(position)) {
+                m_pointer = position;
+                m_colorBubble->hide();
             }
         }
     }
@@ -334,8 +376,17 @@ void SelectionOverlay::updateToolHint()
     const int above = bar.top() - toolHintGap - m_toolHint->height();
     const int below = bar.bottom() + toolHintGap + 1;
     const int maxY = height() - m_toolHint->height() - toolHintGap;
-    const int y = (directoryHint && below <= maxY) || above < toolHintGap ? below : above;
-    if (y > maxY) {
+    const auto canPlace = [this, x, maxY](int y) {
+        return y >= toolHintGap && y <= maxY
+            && (!m_colorPalettePanel->isVisible()
+                || !QRect(QPoint(x, y), m_toolHint->size()).intersects(m_colorPalettePanel->geometry()));
+    };
+    const bool preferBelow = directoryHint || above < toolHintGap;
+    int y = preferBelow ? below : above;
+    if (!canPlace(y)) {
+        y = preferBelow ? above : below;
+    }
+    if (!canPlace(y)) {
         m_toolHint->hide();
         return;
     }
@@ -428,6 +479,10 @@ void SelectionOverlay::leaveEvent(QEvent *event)
 
 void SelectionOverlay::updateSelectionCursor()
 {
+    if (m_colorPalette->isPicking()) {
+        setCursor(Qt::CrossCursor);
+        return;
+    }
     auto shape = selectionCursor(m_selection, m_pointer);
     const auto redactionCorner = redactionCornerAt(m_pointer);
     if (redactionCorner) {
@@ -457,10 +512,11 @@ void SelectionOverlay::updateSelectionCursor()
 
 void SelectionOverlay::drawSelectionFrame(QPainter &painter, const QRectF &selection) const
 {
-    const QColor outline(m_dragging || cursor().shape() != Qt::CrossCursor ? "#8bb9ff" : "#e0e1e6");
+    const QColor outline = m_dragging || cursor().shape() != Qt::CrossCursor
+        ? palette().color(QPalette::Link) : QColor("#e0e1e6");
     painter.setPen(QPen(outline, ResizeHandles::frameWidth));
     painter.drawRect(selection.adjusted(0.5, 0.5, -0.5, -0.5));
-    if (m_dragging || selection.width() < 24 || selection.height() < 24) {
+    if (m_dragging || m_colorPalette->isPicking() || selection.width() < 24 || selection.height() < 24) {
         return;
     }
 
@@ -513,6 +569,11 @@ void SelectionOverlay::mousePressEvent(QMouseEvent *event)
     }
     if (event->button() == Qt::LeftButton) {
         if (m_recognition->isVisible()) {
+            return;
+        }
+        if (m_colorPalette->isPicking()) {
+            setFocus(Qt::MouseFocusReason);
+            copyColorAt(event->position());
             return;
         }
         commitText();
@@ -588,7 +649,7 @@ void SelectionOverlay::mouseMoveEvent(QMouseEvent *event)
 
 void SelectionOverlay::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->button() != Qt::LeftButton) {
+    if (event->button() != Qt::LeftButton || m_colorPalette->isPicking()) {
         return;
     }
     m_pointer = event->position();
@@ -695,6 +756,7 @@ void SelectionOverlay::updateToolbar()
     }
     updateSizeEditor();
     m_toolbar->updateHoverGeometry();
+    updateColorPalette();
     updateToolHint();
 }
 
@@ -773,35 +835,48 @@ QImage SelectionOverlay::renderSelection()
     return crop;
 }
 
+bool SelectionOverlay::hasColorCardToSave() const
+{
+    return m_colorPalette->isPicking() && m_colorPalette->rowCount() > 0;
+}
+
+QImage SelectionOverlay::renderSaveImage()
+{
+    if (!hasColorCardToSave()) {
+        return renderSelection();
+    }
+    return m_finished ? QImage() : m_colorPalette->renderCard();
+}
+
 void SelectionOverlay::finishSelection(FinishAction action)
 {
-    const QImage crop = renderSelection();
-    if (crop.isNull()) {
+    const QImage image = action == FinishAction::Pin ? renderSelection() : renderSaveImage();
+    if (image.isNull()) {
         return;
     }
     m_finished = true;
     m_toolbar->clearHover();
     if (action == FinishAction::Pin) {
-        emit pinned(crop, m_selection.toAlignedRect().translated(geometry().topLeft()));
+        emit pinned(image, m_selection.toAlignedRect().translated(geometry().topLeft()));
         return;
     }
 
-    copyImageToClipboard(crop);
+    copyImageToClipboard(image);
     if (action == FinishAction::Continue) {
-        emit capturedAndContinue(crop);
+        emit capturedAndContinue(image);
     } else {
-        emit captured(crop);
+        emit captured(image);
     }
 }
 
 void SelectionOverlay::downloadSelection()
 {
-    const QImage crop = renderSelection();
-    if (crop.isNull()) {
+    const QImage image = renderSaveImage();
+    if (image.isNull()) {
         return;
     }
     const QPointer<SelectionOverlay> overlay(this);
-    const auto saved = savePngWithDialog(this, crop);
+    const auto saved = savePngWithDialog(this, image);
     if (!overlay || m_finished) {
         return;
     }
@@ -822,15 +897,22 @@ void SelectionOverlay::setAnnotationTool(AnnotationTool tool)
         m_annotations.deselect();
         m_selectedRedaction = -1;
     }
-    for (auto *button : m_annotationButtons->buttons()) {
-        const auto kind = static_cast<AnnotationTool>(m_annotationButtons->id(button));
-        button->setChecked(kind == tool);
-        const auto role = kind == tool ? QPalette::Link : QPalette::WindowText;
-        button->setIcon(toolIcon(CaptureToolbarSettings::item(annotationCaptureTool(kind)).glyph, palette().color(role)));
-    }
+    updateAnnotationButtons();
     updateAnnotationOptions();
     updateSelectionCursor();
     update();
+}
+
+void SelectionOverlay::updateAnnotationButtons()
+{
+    for (auto *button : m_annotationButtons->buttons()) {
+        const auto kind = static_cast<AnnotationTool>(m_annotationButtons->id(button));
+        const bool active = kind == m_annotationTool && !m_colorPalette->isPicking()
+            && !m_redactionMode;
+        button->setChecked(active);
+        const auto role = active ? QPalette::Link : QPalette::WindowText;
+        button->setIcon(toolIcon(CaptureToolbarSettings::item(annotationCaptureTool(kind)).glyph, palette().color(role)));
+    }
 }
 
 void SelectionOverlay::finishAnnotation(const QMouseEvent *event)
@@ -956,20 +1038,71 @@ QRect SelectionOverlay::pixelAt(const QPointF &position) const
     return capturePixelRect(m_desktop.size(), size(), QRectF(position, QSizeF(1, 1)));
 }
 
+void SelectionOverlay::updateColorPicking(bool picking)
+{
+    m_colorPickerButton->setChecked(picking);
+    const auto role = picking ? QPalette::Link : QPalette::WindowText;
+    m_colorPickerButton->setIcon(toolIcon(ToolGlyph::ColorPicker, palette().color(role)));
+    if (picking) {
+        m_annotations.deselect();
+        m_selectedRedaction = -1;
+        setAnnotationTool(AnnotationTool::None);
+    } else {
+        updateAnnotationButtons();
+    }
+    updateColorPalette();
+    updateSelectionCursor();
+    updateColorBubble();
+}
+
+void SelectionOverlay::updateColorPalette()
+{
+    if (!m_colorPalette->isPicking() || m_finished) {
+        m_colorPalettePanel->hide();
+        return;
+    }
+    m_colorPalettePanel->place(rect(), m_toolbar->isVisible() ? m_toolbar->geometry() : QRect(),
+                              m_sizeEditor->isVisible() ? m_sizeEditor->geometry() : QRect());
+}
+
+bool SelectionOverlay::isColorPickerControlAt(const QPoint &position) const
+{
+    const QWidget *controls[] = {m_toolbar, m_sizeEditor, m_colorPalettePanel};
+    for (const auto *widget : controls) {
+        if (widget->isVisible() && widget->geometry().contains(position)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SelectionOverlay::updateColorBubble(bool copied)
 {
-    const QRect pixel = m_finished || m_dragging || !m_selection.isEmpty() || m_otherScreenHasSelection
+    const bool picking = m_colorPalette->isPicking();
+    const QPoint position = m_pointer.toPoint();
+    const QRect pixel = m_finished || m_dragging || (!picking && (!m_selection.isEmpty() || m_otherScreenHasSelection))
         || m_annotations.drawing() || m_annotations.editing()
         || m_redactionMode || m_redactionDrag || redactionAt(m_pointer) >= 0
-        || m_textEditor->isVisible() || m_recognition->isVisible() || m_toolbar->hoveredButton()
-        || (m_sizeEditor->isVisible() && m_sizeEditor->geometry().contains(m_pointer.toPoint()))
+        || m_textEditor->isVisible() || m_recognition->isVisible() || isColorPickerControlAt(position)
         ? QRect() : pixelAt(m_pointer);
     if (pixel.isEmpty()) {
         m_colorBubble->hide();
         return;
     }
-    m_colorBubble->showSample(m_pointer.toPoint(), pixel.topLeft(), m_desktop, m_colorFormat, copied,
-                              m_toolbar->isVisible() ? m_toolbar->geometry() : QRect());
+    QList<QRect> occupied;
+    if (picking) {
+        m_colorPalettePanel->showSample(m_desktop, pixel.topLeft(), m_colorFormat);
+        if (m_colorPalettePanel->isVisible()) {
+            occupied.append(m_colorPalettePanel->geometry());
+        }
+    }
+    if (m_toolbar->isVisible()) {
+        occupied.append(m_toolbar->geometry());
+    }
+    if (m_sizeEditor->isVisible()) {
+        occupied.append(m_sizeEditor->geometry());
+    }
+    m_colorBubble->showSample(position, pixel.topLeft(), m_desktop, m_colorFormat, copied, picking, occupied);
 }
 
 void SelectionOverlay::copyColor()
@@ -985,9 +1118,17 @@ void SelectionOverlay::copyColor()
 
 void SelectionOverlay::copyColorAt(const QPointF &position)
 {
+    const bool picking = m_colorPalette->isPicking();
+    if (m_finished || (picking && isColorPickerControlAt(position.toPoint()))) {
+        return;
+    }
     const QRect pixel = pixelAt(position);
     if (!pixel.isEmpty() && redactionAt(position) < 0) {
-        QApplication::clipboard()->setText(colorValue(m_desktop.pixelColor(pixel.topLeft()), m_colorFormat));
+        const QColor color = m_desktop.pixelColor(pixel.topLeft());
+        if (picking) {
+            m_colorPalette->addSample(color);
+        }
+        QApplication::clipboard()->setText(colorValue(color, m_colorFormat));
         m_pointer = position;
         updateColorBubble(true);
     }
@@ -1001,5 +1142,7 @@ void SelectionOverlay::cancelSelection()
     m_finished = true;
     m_toolbar->clearHover();
     stopRedactionScan();
+    updateColorPalette();
+    m_colorBubble->hide();
     emit cancelled();
 }
