@@ -1,16 +1,22 @@
 #include "app_updater.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QNetworkReply>
 #include <QProcess>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <utility>
 
 namespace {
 constexpr auto releaseEndpoint = "https://api.github.com/repos/CHECKLEE1998/jieju/releases";
+constexpr auto latestReleasePage = "https://github.com/CHECKLEE1998/jieju/releases/latest";
+constexpr auto releaseFeed = "https://github.com/CHECKLEE1998/jieju/releases.atom";
 constexpr qint64 releaseLimit = 1024 * 1024;
+constexpr int metadataTimeoutMs = 10000;
+constexpr qint64 minRateLimitWaitSecs = 60;
 constexpr auto lastVersionKey = "update/lastStartedVersion";
 constexpr auto pendingReleaseKey = "update/pendingRelease";
 
@@ -27,14 +33,39 @@ void savePendingRelease(QSettings &settings, const QString &version, const QStri
     });
     settings.sync();
 }
+
+int httpStatus(const QNetworkReply &reply)
+{
+    return reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 }
 
-AppUpdater::AppUpdater(QObject *parent) : QObject(parent) {}
+bool receivedMetadata(const QNetworkReply &reply)
+{
+    return reply.error() == QNetworkReply::NoError && httpStatus(reply) == 200
+           && reply.bytesAvailable() <= releaseLimit;
+}
+
+QByteArray metadataBody(QNetworkReply &reply)
+{
+    return reply.isOpen() && reply.bytesAvailable() <= releaseLimit ? reply.readAll() : QByteArray{};
+}
+}
+
+AppUpdater::AppUpdater(QObject *parent)
+    : QObject(parent), m_network(new QNetworkAccessManager(this))
+{}
+
+AppUpdater::AppUpdater(QNetworkAccessManager &network, QObject *parent)
+    : QObject(parent), m_network(&network)
+{}
 
 AppUpdater::State AppUpdater::state() const { return m_state; }
 QString AppUpdater::status() const { return m_status; }
 int AppUpdater::progress() const { return m_progress; }
-bool AppUpdater::hasAvailableUpdate() const { return m_release.result == UpdateRelease::Result::Available; }
+bool AppUpdater::hasAvailableUpdate() const
+{
+    return m_release.result == UpdateRelease::Result::Available || m_publicUpdateAvailable;
+}
 
 void AppUpdater::start()
 {
@@ -42,8 +73,8 @@ void AppUpdater::start()
         return;
     }
     m_started = true;
-    check();
     restoreReleaseNotes();
+    check();
 }
 
 QNetworkRequest AppUpdater::request(const QUrl &url) const
@@ -56,18 +87,71 @@ QNetworkRequest AppUpdater::request(const QUrl &url) const
     return request;
 }
 
-QNetworkReply *AppUpdater::requestRelease(const QString &suffix)
+QNetworkReply *AppUpdater::requestMetadata(const QUrl &url, const QByteArray &accept, bool headersOnly)
 {
-    auto releaseRequest = request(QUrl(QLatin1String(releaseEndpoint) + suffix));
-    releaseRequest.setRawHeader("Accept", "application/vnd.github+json");
-    auto *reply = m_network.get(releaseRequest);
+    auto metadataRequest = request(url);
+    metadataRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    metadataRequest.setMaximumRedirectsAllowed(3);
+    if (!accept.isEmpty()) {
+        metadataRequest.setRawHeader("Accept", accept);
+    }
+    auto *reply = headersOnly ? m_network->head(metadataRequest) : m_network->get(metadataRequest);
     reply->setReadBufferSize(releaseLimit + 1);
     connect(reply, &QNetworkReply::readyRead, this, [reply] {
         if (reply->bytesAvailable() > releaseLimit) {
             reply->abort();
         }
     });
+    QTimer::singleShot(metadataTimeoutMs, reply, [reply] {
+        if (!reply->isFinished()) {
+            reply->abort();
+        }
+    });
     return reply;
+}
+
+QNetworkReply *AppUpdater::requestRelease(const QString &suffix)
+{
+    return requestMetadata(QUrl(QLatin1String(releaseEndpoint) + suffix), "application/vnd.github+json");
+}
+
+bool AppUpdater::noteRestRateLimit(const QNetworkReply &reply, const QByteArray &body)
+{
+    const auto status = httpStatus(reply);
+    const bool exhausted = reply.rawHeader("X-RateLimit-Remaining") == "0";
+    const auto retryAfter = reply.rawHeader("Retry-After");
+    const bool limited = status == 429
+                         || (status == 403 && (exhausted || !retryAfter.isEmpty() || body.toLower().contains("rate limit")));
+    if (limited || exhausted) {
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        const qint64 retrySeconds = retryAfter.toInt();
+        const qint64 resetAt = exhausted ? reply.rawHeader("X-RateLimit-Reset").toLongLong() : 0;
+        const qint64 retryAt = qMax(now + retrySeconds, resetAt);
+        m_restRetryAt = qMax(m_restRetryAt, retryAt > now ? retryAt : now + minRateLimitWaitSecs);
+    }
+    return limited;
+}
+
+QString AppUpdater::releaseRequestError(const QNetworkReply &reply) const
+{
+    if (reply.bytesAvailable() > releaseLimit) {
+        return tr("GitHub 返回的发布信息超出大小限制。");
+    }
+    switch (reply.error()) {
+    case QNetworkReply::TimeoutError:
+    case QNetworkReply::ProxyTimeoutError:
+    case QNetworkReply::OperationCanceledError:
+        return tr("读取 GitHub 发布信息超时，请稍后重试。");
+    case QNetworkReply::SslHandshakeFailedError:
+        return tr("无法与 GitHub 建立安全连接，请检查系统时间和网络代理。");
+    default:
+        break;
+    }
+    const int status = httpStatus(reply);
+    if (status >= 400) {
+        return tr("GitHub 发布请求失败（HTTP %1），请稍后重试。").arg(status);
+    }
+    return tr("无法读取 GitHub 发布信息，请检查网络或代理设置。");
 }
 
 void AppUpdater::check()
@@ -75,16 +159,32 @@ void AppUpdater::check()
     if (m_state == State::Checking || m_state == State::Downloading || m_state == State::Installing) {
         return;
     }
+    m_release = {};
+    m_publicUpdateAvailable = false;
     m_progress = 0;
     changeState(State::Checking, tr("正在检查更新…"));
+
+    const auto rateLimitMessage = tr("GitHub 暂时限制了更新请求，请稍后重试。");
+    if (QDateTime::currentSecsSinceEpoch() < m_restRetryAt) {
+        checkReleasePage(rateLimitMessage);
+        fetchReleaseNotes({}, false);
+        return;
+    }
+
     auto *reply = requestRelease(QStringLiteral("/latest"));
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, rateLimitMessage] {
         reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError || reply->bytesAvailable() > releaseLimit) {
-            changeState(State::Failed, tr("检查更新失败，请确认能访问 GitHub 后重试。"));
+        const bool received = receivedMetadata(*reply);
+        const auto requestError = received ? QString{} : releaseRequestError(*reply);
+        const auto body = metadataBody(*reply);
+        const bool limited = noteRestRateLimit(*reply, body);
+        if (!received) {
+            checkReleasePage(limited ? rateLimitMessage : requestError);
+            fetchReleaseNotes({}, false);
             return;
         }
-        m_release = readUpdateRelease(reply->readAll(), installedVersion());
+        m_release = readUpdateRelease(body, installedVersion());
+        fetchReleaseNotes(m_release, true);
         switch (m_release.result) {
         case UpdateRelease::Result::Current:
             changeState(State::Current, tr("当前已是最新版本。"));
@@ -93,8 +193,26 @@ void AppUpdater::check()
             startDownload();
             break;
         case UpdateRelease::Result::Invalid:
-            changeState(State::Failed, tr("未找到可用的 Windows 安装包，请稍后重试。"));
+            checkReleasePage(tr("GitHub 返回的发布信息不完整，请稍后重试。"));
             break;
+        }
+    });
+}
+
+void AppUpdater::checkReleasePage(const QString &apiError)
+{
+    auto *reply = requestMetadata(QUrl(QLatin1String(latestReleasePage)), {}, true);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, apiError] {
+        reply->deleteLater();
+        const auto newest = receivedMetadata(*reply) ? readReleasePageVersion(reply->url()) : QVersionNumber{};
+        const auto current = installedVersion();
+        if (newest.isNull() || current.isNull()) {
+            changeState(State::Failed, apiError);
+        } else if (newest <= current) {
+            changeState(State::Current, tr("当前已是最新版本。"));
+        } else {
+            m_publicUpdateAvailable = true;
+            changeState(State::Failed, tr("发现 %1。暂时无法验证安装包，可在 GitHub 发布页下载。").arg(newest.toString()));
         }
     });
 }
@@ -128,46 +246,94 @@ void AppUpdater::restoreReleaseNotes()
         return;
     }
     if (pendingVersion == version) {
-        announceReleaseNotes(version, pending.value(QStringLiteral("notes")).toString());
-        return;
-    }
-    if (lastVersion.isNull()) {
+        const auto notes = pending.value(QStringLiteral("notes")).toString();
+        if (!notes.isEmpty()) {
+            emit releaseNotesReady(version.toString(), notes);
+            return;
+        }
+    } else if (lastVersion.isNull()) {
         settings.setValue(QLatin1String(lastVersionKey), version.toString());
         return;
     }
+    m_notesVersion = version;
+}
 
+void AppUpdater::fetchReleaseNotes(const UpdateRelease &latest, bool useRest)
+{
+    const auto version = m_notesVersion;
+    if (version.isNull()) {
+        return;
+    }
+    if (version == latest.version) {
+        finishReleaseNotes(latest.notes);
+        return;
+    }
+    if (m_notesLoading) {
+        return;
+    }
+    m_notesLoading = true;
+    if (!useRest || QDateTime::currentSecsSinceEpoch() < m_restRetryAt) {
+        fetchAtomNotes(version);
+        return;
+    }
     auto *reply = requestRelease(QStringLiteral("/tags/v") + version.toString());
-    QTimer::singleShot(8000, reply, &QNetworkReply::abort);
     connect(reply, &QNetworkReply::finished, this, [this, reply, version] {
         reply->deleteLater();
-        QString notes;
-        if (reply->error() == QNetworkReply::NoError && reply->bytesAvailable() <= releaseLimit) {
-            const auto release = readUpdateRelease(reply->readAll(), version);
+        if (m_notesVersion != version) {
+            return;
+        }
+        const bool received = receivedMetadata(*reply);
+        const auto body = metadataBody(*reply);
+        noteRestRateLimit(*reply, body);
+        if (received) {
+            const auto release = readUpdateRelease(body, version);
             if (release.result == UpdateRelease::Result::Current && release.version == version) {
-                notes = release.notes;
+                finishReleaseNotes(release.notes);
+                return;
             }
         }
-        if (!notes.isEmpty()) {
-            QSettings settings;
-            const auto pending = settings.value(QLatin1String(pendingReleaseKey)).toMap();
-            const auto pendingVersion = QVersionNumber::fromString(pending.value(QStringLiteral("version")).toString());
-            if (pendingVersion.isNull() || pendingVersion <= version) {
-                savePendingRelease(settings, version.toString(), notes);
-            }
-        }
-        announceReleaseNotes(version, notes);
+        fetchAtomNotes(version);
     });
 }
 
-void AppUpdater::announceReleaseNotes(const QVersionNumber &version, const QString &notes)
+void AppUpdater::fetchAtomNotes(const QVersionNumber &version)
 {
-    emit releaseNotesReady(version.toString(), notes.isEmpty() ? tr("暂时无法获取更新内容，可在 GitHub 发布页查看。") : notes);
+    auto *reply = requestMetadata(QUrl(QLatin1String(releaseFeed)), "application/atom+xml");
+    connect(reply, &QNetworkReply::finished, this, [this, reply, version] {
+        reply->deleteLater();
+        if (m_notesVersion == version) {
+            finishReleaseNotes(receivedMetadata(*reply) ? readAtomReleaseNotes(metadataBody(*reply), version) : std::nullopt);
+        }
+    });
+}
+
+void AppUpdater::finishReleaseNotes(const std::optional<QString> &notes)
+{
+    m_notesLoading = false;
+    if (!notes) {
+        if (!m_notesUnavailableAnnounced) {
+            m_notesUnavailableAnnounced = true;
+            emit releaseNotesReady(m_notesVersion.toString(), tr("暂时无法获取更新内容，可稍后检查更新或访问 GitHub 发布页。"));
+        }
+        return;
+    }
+
+    const auto version = std::exchange(m_notesVersion, {});
+    if (!notes->isEmpty()) {
+        QSettings settings;
+        const auto pending = settings.value(QLatin1String(pendingReleaseKey)).toMap();
+        const auto pendingVersion = QVersionNumber::fromString(pending.value(QStringLiteral("version")).toString());
+        if (pendingVersion.isNull() || pendingVersion <= version) {
+            savePendingRelease(settings, version.toString(), *notes);
+        }
+    }
+    emit releaseNotesReady(version.toString(), notes->isEmpty() ? tr("此版本暂无更新说明。") : *notes);
 }
 
 void AppUpdater::markReleaseNotesShown(const QString &versionText)
 {
     const auto version = installedVersion();
-    if (version.isNull() || version.toString() != versionText) {
+    if (version.isNull() || version.toString() != versionText || m_notesVersion == version) {
         return;
     }
     QSettings settings;
@@ -200,7 +366,7 @@ void AppUpdater::startDownload()
 
     m_progress = 0;
     changeState(State::Downloading, tr("正在下载 %1").arg(m_release.version.toString()));
-    auto *reply = m_network.get(request(m_release.url));
+    auto *reply = m_network->get(request(m_release.url));
     reply->setReadBufferSize(1024 * 1024);
     const auto writeAvailable = [this, reply] {
         const QByteArray bytes = reply->readAll();

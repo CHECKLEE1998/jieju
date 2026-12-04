@@ -57,7 +57,8 @@ void OfflineOcr::recognize(const QImage &image, Output output, Completion comple
 
     QStringList arguments{QStringLiteral("stdin"), QStringLiteral("stdout"),
                           QStringLiteral("-l"), QStringLiteral("chi_sim+eng"),
-                          QStringLiteral("--psm"), QStringLiteral("11")};
+                          QStringLiteral("--psm"),
+                          output == Output::TableBoxes ? QStringLiteral("6") : QStringLiteral("11")};
     auto *process = new QProcess(this);
     m_process = process;
     if (hasBundledEngine) {
@@ -65,8 +66,9 @@ void OfflineOcr::recognize(const QImage &image, Output output, Completion comple
         process->setWorkingDirectory(bundle.absolutePath());
         arguments << QStringLiteral("--tessdata-dir") << QStringLiteral("tessdata");
     }
-    if (output == Output::WordBoxes) {
-        arguments << QStringLiteral("-c") << QStringLiteral("tessedit_create_tsv=1");
+    if (output != Output::Text) {
+        arguments << QStringLiteral("-c") << QStringLiteral("tessedit_create_hocr=1")
+                  << QStringLiteral("-c") << QStringLiteral("hocr_char_boxes=1");
     }
 #ifdef Q_OS_WIN
     process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments) {

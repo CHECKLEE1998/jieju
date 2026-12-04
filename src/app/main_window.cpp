@@ -354,13 +354,8 @@ void MainWindow::startCapture()
     if (m_capturing || m_quitting || QApplication::activeModalWidget()) {
         return;
     }
-    m_captureOrigin = isMinimized() ? CaptureOrigin::Minimized
-        : isVisible() ? CaptureOrigin::Home : CaptureOrigin::Tray;
     m_capturing = true;
-
-    hide();
-    // 给桌面合成器时间撤下主窗口，避免把应用自身截进结果。
-    QTimer::singleShot(160, &m_capture, &DesktopCapture::selectRegion);
+    m_capture.selectRegion();
 }
 
 void MainWindow::restoreWindow(const QString &status)
@@ -368,16 +363,13 @@ void MainWindow::restoreWindow(const QString &status)
     m_capturing = false;
     setStatus(status);
     showHome();
+    showUpdateNotes();
 }
 
 void MainWindow::returnFromCapture()
 {
     m_capturing = false;
-    if (m_captureOrigin == CaptureOrigin::Home) {
-        showHome();
-    } else if (m_captureOrigin == CaptureOrigin::Minimized) {
-        showMinimized();
-    }
+    showUpdateNotes();
 }
 
 void MainWindow::showCapture(const QImage &image)
@@ -472,14 +464,11 @@ void MainWindow::updateOutputActions()
 
 void MainWindow::pinCapture(const QImage &image, const QRect &geometry)
 {
-    m_capturing = false;
-    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
-        showMinimized();
-    }
     m_pins.show(image, geometry);
     if (!m_history.store(image).isValid()) {
         setStatus(tr("无法将贴图保存到截图历史。"));
     }
+    returnFromCapture();
 }
 
 void MainWindow::pinHistoryImage(const QImage &image)

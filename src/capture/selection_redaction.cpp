@@ -70,7 +70,7 @@ void SelectionOverlay::setupRedactionOptions()
             requestRedaction(categories);
         });
     };
-    add(QStringLiteral("redactAll"), tr("用户信息"), tr("自动遮盖姓名、证件号、地址和手机号"),
+    add(QStringLiteral("redactAll"), tr("用户信息"), tr("自动遮盖姓名、性别、出生日期、证件号、地址和手机号"),
         ScreenshotRedaction::allCategories);
     add(QStringLiteral("redactName"), tr("姓名"), tr("自动遮盖识别到的姓名"), Category::Name);
     add(QStringLiteral("redactIdentity"), tr("身份证"), tr("自动遮盖身份证号码"), Category::Identity);
@@ -192,15 +192,30 @@ void SelectionOverlay::requestRedaction(Categories categories)
     if (m_detectedRedactions) {
         return;
     }
-    m_redactionOcr.recognize(captureRegion(m_desktop, size(), m_selection), OfflineOcr::Output::WordBoxes,
-                            [this](const QByteArray &data, OfflineOcr::Error error) {
-        if (error != OfflineOcr::Error::None || !data.startsWith("level\tpage_num\t")) {
+    const QImage image = captureRegion(m_desktop, size(), m_selection);
+    const auto input = ScreenshotRedaction::prepare(image);
+    const auto complete = [this, image, input](const QByteArray &data, const QByteArray &tableData,
+                                              OfflineOcr::Error error) {
+        if (error == OfflineOcr::Error::None) {
+            m_detectedRedactions = ScreenshotRedaction::detect(data, image, input, tableData);
+        }
+        if (!m_detectedRedactions) {
             m_redactionFailure = error == OfflineOcr::Error::None
                 ? tr("无法取得文字位置，可拖动手动打码。") : OfflineOcr::errorMessage(error);
-        } else {
-            m_detectedRedactions = ScreenshotRedaction::detect(data, m_recognitionRegion.size());
         }
         finishRedactionScanIfReady();
+    };
+    m_redactionOcr.recognize(input.pixels, OfflineOcr::Output::CharacterBoxes,
+                            [this, input, complete](const QByteArray &data, OfflineOcr::Error error) {
+        if (error == OfflineOcr::Error::None && input.grid.isValid()) {
+            // 稀疏模式保留分列的文字，连续模式补出孤立在窄列里的单字。
+            m_redactionOcr.recognize(input.pixels, OfflineOcr::Output::TableBoxes,
+                                    [complete, data](const QByteArray &tableData, OfflineOcr::Error tableError) {
+                complete(data, tableError == OfflineOcr::Error::None ? tableData : QByteArray{}, OfflineOcr::Error::None);
+            });
+        } else {
+            complete(data, {}, error);
+        }
     });
 }
 
@@ -256,11 +271,11 @@ void SelectionOverlay::applyDetectedRedactions()
         }
         const QRect pixels = match.pixels.translated(m_recognitionRegion.topLeft());
         const auto alreadyCovered = [pixels](const RedactionMark &mark) {
-            return mark.mosaic.isNull() && mark.pixels.contains(pixels);
+            return mark.pixels.contains(pixels);
         };
         if (std::none_of(m_redactions.cbegin(), m_redactions.cend(), alreadyCovered)
             && std::none_of(additions.cbegin(), additions.cend(), alreadyCovered)) {
-            additions.append({pixels, {}});
+            additions.append({pixels, ScreenshotRedaction::mosaic(m_desktop, pixels)});
         }
         ++count;
     }
@@ -379,8 +394,7 @@ void SelectionOverlay::updateRedactionDraft(const QPointF &position)
     if (pixels == drag.original || rectangle.isEmpty()) {
         drag.preview = {};
     } else if (pixels != drag.preview.pixels) {
-        const bool solid = !creating && m_redactions.at(m_selectedRedaction).mosaic.isNull();
-        drag.preview = {pixels, solid ? QImage() : ScreenshotRedaction::mosaic(m_desktop, pixels)};
+        drag.preview = {pixels, ScreenshotRedaction::mosaic(m_desktop, pixels)};
     }
     update();
 }
@@ -412,19 +426,13 @@ qsizetype SelectionOverlay::redactionAt(const QPointF &position) const
         return -1;
     }
     const QPointF pixels = redactionPixelPosition(position);
-    qsizetype mosaic = -1;
     for (qsizetype i = m_redactions.size(); i > 0;) {
         const auto &mark = m_redactions.at(--i);
         if (QRectF(mark.pixels).contains(pixels)) {
-            if (mark.mosaic.isNull()) {
-                return i;
-            }
-            if (mosaic < 0) {
-                mosaic = i;
-            }
+            return i;
         }
     }
-    return mosaic;
+    return -1;
 }
 
 bool SelectionOverlay::hasVisibleRedactions() const
@@ -469,23 +477,14 @@ void SelectionOverlay::paintRedactions(QPainter &painter, bool preview) const
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
     const auto *draft = preview && m_redactionDrag && !m_redactionDrag->preview.pixels.isEmpty()
         ? &m_redactionDrag->preview : nullptr;
-    const auto paintMark = [&painter](const RedactionMark &mark, bool solid) {
-        if (solid && mark.mosaic.isNull()) {
-            painter.fillRect(mark.pixels, Qt::black);
-        } else if (!solid && !mark.mosaic.isNull()) {
+    for (qsizetype i = 0; i < m_redactions.size(); ++i) {
+        if (!draft || i != m_selectedRedaction) {
+            const auto &mark = m_redactions.at(i);
             painter.drawImage(QRectF(mark.pixels), mark.mosaic);
         }
-    };
-    // 实色遮挡始终在最上层，重叠的马赛克不会重新露出对应的像素。
-    for (bool solid : {false, true}) {
-        for (qsizetype i = 0; i < m_redactions.size(); ++i) {
-            if (!draft || i != m_selectedRedaction) {
-                paintMark(m_redactions.at(i), solid);
-            }
-        }
-        if (draft) {
-            paintMark(*draft, solid);
-        }
+    }
+    if (draft) {
+        painter.drawImage(QRectF(draft->pixels), draft->mosaic);
     }
     painter.restore();
 }

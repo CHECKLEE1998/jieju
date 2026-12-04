@@ -1,8 +1,9 @@
 #include "screenshot_redaction.h"
+#include "ocr_layout.h"
+#include "table_redaction.h"
 
 #include <QByteArray>
 #include <QDate>
-#include <QHash>
 #include <QImage>
 #include <QRegularExpression>
 #include <QStringList>
@@ -14,16 +15,8 @@
 
 namespace ScreenshotRedaction {
 namespace {
-struct Word {
-    QString text;
-    QRect pixels;
-    double confidence;
-};
-
-struct Row {
-    QVector<Word> words;
-    QRect pixels;
-};
+using OcrLayout::Row;
+using OcrLayout::Word;
 
 struct Line {
     struct Span {
@@ -43,6 +36,7 @@ struct Line {
     QString text;
     QVector<Span> spans;
     QVector<Column> columns;
+    QVector<QRect> fragmentBounds;
     QRect pixels;
 };
 
@@ -50,40 +44,11 @@ constexpr auto softSeparator = u' ';
 constexpr auto columnSeparator = u'\t';
 constexpr int maxWrappedRows = 4;
 
-QVector<Row> readRows(const QByteArray &tsv, const QRect &imageBounds)
+QVector<Row> mergeRows(QVector<Row> rows)
 {
-    QVector<Row> rows;
-    QHash<QByteArray, qsizetype> lineIndexes;
-    for (const auto &record : tsv.split('\n')) {
-        const auto columns = record.split('\t');
-        if (columns.size() < 12 || columns.at(0) != "5") {
-            continue;
-        }
-        const QString text = QString::fromUtf8(columns.at(11)).normalized(QString::NormalizationForm_KC).trimmed();
-        const QRect pixels = QRect(columns.at(6).toInt(), columns.at(7).toInt(),
-                                   columns.at(8).toInt(), columns.at(9).toInt()).intersected(imageBounds);
-        if (text.isEmpty() || pixels.isEmpty()) {
-            continue;
-        }
-        const QByteArray key = columns.at(1) + ':' + columns.at(2) + ':' + columns.at(3) + ':' + columns.at(4);
-        auto index = lineIndexes.constFind(key);
-        if (index == lineIndexes.cend()) {
-            lineIndexes.insert(key, rows.size());
-            rows.append(Row{});
-            index = lineIndexes.constFind(key);
-        }
-        auto &row = rows[*index];
-        row.pixels = row.pixels.united(pixels);
-        row.words.append({text, pixels, columns.at(10).toDouble()});
-    }
     std::stable_sort(rows.begin(), rows.end(), [](const Row &first, const Row &second) {
         return first.pixels.center().y() < second.pixels.center().y();
     });
-    return rows;
-}
-
-QVector<Row> mergeRows(QVector<Row> rows)
-{
     QVector<Row> merged;
     for (auto &row : rows) {
         auto previous = std::find_if(merged.rbegin(), merged.rend(), [&row](const Row &candidate) {
@@ -122,7 +87,13 @@ Line textLine(QVector<Word> words)
         }
         const auto start = line.text.size();
         line.text += word.text;
-        line.spans.append({start, line.text.size(), word.pixels, word.confidence});
+        if (word.symbols.isEmpty()) {
+            line.spans.append({start, line.text.size(), word.pixels, word.confidence});
+        } else {
+            for (const auto &symbol : word.symbols) {
+                line.spans.append({start + symbol.start, start + symbol.end, symbol.pixels, word.confidence});
+            }
+        }
         if (startsColumn) {
             line.columns.append({start, line.text.size(), word.pixels});
         } else {
@@ -142,9 +113,15 @@ QRegularExpression regex(const QString &pattern)
                                        | QRegularExpression::UseUnicodePropertiesOption);
 }
 
-QVector<QRect> matchPixels(const Line &line, qsizetype start, qsizetype length, double minimumConfidence)
+struct MatchRow {
+    QRect pixels;
+    const Line::Span *first;
+    const Line::Span *last;
+};
+
+QVector<MatchRow> matchPixels(const Line &line, qsizetype start, qsizetype length, double minimumConfidence)
 {
-    QVector<QRect> rows;
+    QVector<MatchRow> rows;
     qsizetype row = -1;
     double score = 0;
     qsizetype count = 0;
@@ -154,11 +131,16 @@ QVector<QRect> matchPixels(const Line &line, qsizetype start, qsizetype length, 
         }
         const auto covered = qMin(span.end, start + length) - qMax(span.start, start);
         if (covered > 0) {
+            if (span.start < start || span.end > start + length || span.pixels.isEmpty()) {
+                return {};
+            }
             if (row != span.row) {
-                rows.append(span.pixels);
+                rows.append({span.pixels, &span, &span});
                 row = span.row;
             } else {
-                rows.last() = rows.last().united(span.pixels);
+                auto &match = rows.last();
+                match.pixels = match.pixels.united(span.pixels);
+                match.last = &span;
             }
             score += covered * span.confidence;
             count += covered;
@@ -170,23 +152,137 @@ QVector<QRect> matchPixels(const Line &line, qsizetype start, qsizetype length, 
     return rows;
 }
 
+QVector<QRect> inkRuns(const QImage &image, const QRect &area)
+{
+    std::array<int, 10> samples;
+    for (int i = 0; i < 5; ++i) {
+        const int x = area.left() + i * (area.width() - 1) / 4;
+        samples[size_t(i)] = qGray(image.pixel(x, area.top()));
+        samples[size_t(i) + 5] = qGray(image.pixel(x, area.bottom()));
+    }
+    std::sort(samples.begin(), samples.end());
+    const int background = samples[5];
+    if (samples[7] - samples[2] > 24) {
+        return {};
+    }
+
+    QVector<QRect> runs;
+    QRect run;
+    for (int x = area.left(); x <= area.right(); ++x) {
+        int top = area.bottom() + 1;
+        int bottom = area.top() - 1;
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            if (qAbs(qGray(image.pixel(x, y)) - background) >= 32) {
+                top = qMin(top, y);
+                bottom = y;
+            }
+        }
+        if (top <= bottom) {
+            run = run.united(QRect(x, top, 1, bottom - top + 1));
+        } else if (!run.isEmpty()) {
+            runs.append(run);
+            run = {};
+        }
+    }
+    if (!run.isEmpty()) {
+        runs.append(run);
+    }
+    return runs;
+}
+
+const QRect *nearestGlyph(const QVector<QRect> &runs, int x, int inkHeight)
+{
+    const QRect *nearest = nullptr;
+    int distance = inkHeight / 2 + 1;
+    for (const auto &run : runs) {
+        if (run.height() * 5 < inkHeight * 3 || run.width() * 2 > inkHeight * 3) {
+            continue;
+        }
+        const int gap = qAbs(x - qBound(run.left(), x, run.right()));
+        if (gap < distance) {
+            nearest = &run;
+            distance = gap;
+        }
+    }
+    return nearest;
+}
+
+QRect refineNoticePixels(const QImage &image, const QRect &line, const MatchRow &match)
+{
+    const auto &pixels = match.pixels;
+    const int height = line.height();
+    const QRect area = QRect(pixels.left() - height, line.top(), pixels.width() + 2 * height, height)
+                           .intersected(image.rect());
+    if (area.isEmpty()) {
+        return pixels;
+    }
+
+    // 字符框有时落在标点上或跨到下一字。用较高的墨迹定位字段首尾，保留旁边的标点。
+    const auto runs = inkRuns(image, area);
+    int inkHeight = 0;
+    for (const auto &run : runs) {
+        inkHeight = qMax(inkHeight, run.height());
+    }
+    if (inkHeight * 5 < height * 2) {
+        return pixels;
+    }
+    const auto &last = *match.last;
+    const int rightAnchor = last.end - last.start == 1 ? last.pixels.left() : last.pixels.right();
+    const auto *left = nearestGlyph(runs, match.first->pixels.left(), inkHeight);
+    const auto *right = nearestGlyph(runs, rightAnchor, inkHeight);
+    if (!left || !right || left > right || (left == right && match.first != match.last)) {
+        return pixels;
+    }
+
+    QRect refined;
+    for (auto run = left; run <= right; ++run) {
+        refined = refined.united(*run);
+    }
+    return refined;
+}
+
 void appendMatch(QVector<Match> &matches, const QRect &bounds, Category category,
-                 const Line &line, qsizetype start, qsizetype length, double confidence = 0)
+                 const Line &line, qsizetype start, qsizetype length, double confidence = 0,
+                 const QImage *noticeImage = nullptr)
 {
     for (const auto &row : matchPixels(line, start, length, confidence)) {
-        const int padding = qMax(2, row.height() / 5);
-        const QRect pixels = row.adjusted(-padding, -padding, padding, padding).intersected(bounds);
+        QRect pixels = row.pixels;
+        if (noticeImage) {
+            const auto &lineBounds = line.fragmentBounds.isEmpty() ? line.pixels : line.fragmentBounds.at(row.first->row);
+            pixels = refineNoticePixels(*noticeImage, lineBounds, row);
+        }
+        pixels = pixels.intersected(bounds);
         if (!pixels.isEmpty() && std::none_of(matches.cbegin(), matches.cend(), [category, pixels](const Match &match) {
                 return match.category == category && match.pixels.contains(pixels);
             })) {
+            if (noticeImage) {
+                matches.removeIf([category, pixels](const Match &match) {
+                    return match.category == category && pixels.contains(match.pixels);
+                });
+            }
             matches.append({category, pixels});
         }
     }
 }
 
+QRect textBounds(const Line &line, qsizetype start, qsizetype length)
+{
+    QRect pixels;
+    for (const auto &span : line.spans) {
+        if (span.start >= start + length) {
+            break;
+        }
+        if (span.end > start) {
+            pixels = pixels.united(span.pixels);
+        }
+    }
+    return pixels;
+}
+
 qsizetype appendFragment(Line &text, const Line &source, qsizetype start, qsizetype length)
 {
-    const auto row = text.spans.isEmpty() ? 0 : text.spans.constLast().row + 1;
+    const auto row = text.fragmentBounds.size();
+    text.fragmentBounds.append(source.pixels);
     if (!text.text.isEmpty()) {
         text.text += softSeparator;
     }
@@ -197,7 +293,8 @@ qsizetype appendFragment(Line &text, const Line &source, qsizetype start, qsizet
         const auto begin = qMax(span.start, start);
         const auto end = qMin(span.end, start + length);
         if (begin < end) {
-            text.spans.append({offset + begin - start, offset + end - start, span.pixels, span.confidence, row});
+            const QRect pixels = begin == span.start && end == span.end ? span.pixels : QRect{};
+            text.spans.append({offset + begin - start, offset + end - start, pixels, span.confidence, row});
         }
     }
     return offset;
@@ -275,21 +372,64 @@ struct Field {
     int minimumDigits = 0;
 };
 
-const std::array<Field, 5> &fields()
+const QString &executionPersonLabel()
 {
-    static const std::array<Field, 5> definitions{{
+    static const auto label = QStringLiteral(R"(被 *执 *行 *人 *:)");
+    return label;
+}
+
+const QString &residenceLabel()
+{
+    static const auto label = QStringLiteral("住 *所 *地");
+    return label;
+}
+
+const QString &chineseBirthDate()
+{
+    static const auto pattern = QStringLiteral(R"([0-9](?: *[0-9]){3} *年 *[0-9](?: *[0-9])? *月 *[0-9](?: *[0-9])? *日)");
+    return pattern;
+}
+
+bool validBirthDate(QStringView text)
+{
+    static const auto separator = regex(QStringLiteral(R"([年月日./-])"));
+    const auto parts = text.toString().remove(softSeparator).split(separator, Qt::SkipEmptyParts);
+    if (parts.size() != 3) {
+        return false;
+    }
+    const QDate birth(parts.at(0).toInt(), parts.at(1).toInt(), parts.at(2).toInt());
+    return birth.isValid() && birth <= QDate::currentDate();
+}
+
+const std::array<Field, 7> &fields()
+{
+    static const std::array<Field, 7> definitions{{
         {Category::Identity, QStringLiteral(R"((?:公 *民 *身 *份|身 *份 *证(?: *件)?|证 *件)(?: *号(?: *码)?|(?= *:))|\b(?:national +id|id +card)(?: +(?:no\.?|number))?)"),
          regex(QStringLiteral(R"([0-9OQSILZBGT](?:[ \-‐‑–—]*[0-9XOQSILZBGT]){14,17}(?![ \-‐‑–—]*[0-9A-Z]))")), 11},
         {Category::Passport, QStringLiteral(R"(护 *照(?: *号(?: *码)?|(?= *:))|\bpassport(?: +(?:no\.?|number)|(?= *:)))"),
          regex(QStringLiteral(R"([A-Z0-9](?:[ \-‐‑–—]*[A-Z0-9]){4,11}(?![ \-‐‑–—]*[A-Z0-9]))")), 1},
-        {Category::Address, QStringLiteral(R"((?:详 *细 *|收 *货 *|通 *讯 *|邮 *寄 *)?地 *址|住 *址|居 *住 *地|户 *籍 *地|\b(?:(?:home|mailing|shipping|street|residential|delivery) +)?address\b)"),
+        {Category::Address, QStringLiteral(R"((?:详 *细 *|收 *货 *|通 *讯 *|邮 *寄 *)?地 *址|住 *址|%1|居 *住 *地|户 *籍 *地|\b(?:(?:home|mailing|shipping|street|residential|delivery) +)?address\b)")
+                                .arg(residenceLabel()),
          regex(QStringLiteral(R"([\p{L}0-9＃#][\p{L}0-9 .,#/()（）\-‐‑–—、·，]{1,95})"))},
         {Category::Phone, QStringLiteral(R"(手 *机(?: *号(?: *码)?)?|联 *系 *(?:电 *话|方 *式)|\b(?:mobile|phone|tel\.?)(?: +(?:no\.?|number))?\b)"),
          regex(QStringLiteral(R"((?:\+? *86[ \-‐‑–—]*)?1[ \-‐‑–—]*[3-9](?:[ \-‐‑–—]*[0-9OQSILZBGT]){9}(?![ \-‐‑–—]*[0-9A-Z]))")), 8},
-        {Category::Name, QStringLiteral(R"(姓 *名|持 *证 *人|收 *件 *人|联 *系 *人|\b(?:full +name|name(?= *:)))"),
-         regex(QStringLiteral(R"((?:\p{Han}(?: *[\p{Han}·]){1,19}|\p{Latin}[\p{Latin}'’.-]*(?: +\p{Latin}[\p{Latin}'’.-]*){0,4}))"))}
+        {Category::Name, QStringLiteral(R"(姓 *名|持 *证 *人|收 *件 *人|联 *系 *人|%1|\b(?:full +name|name(?= *:)))")
+                             .arg(executionPersonLabel()),
+         regex(QStringLiteral(R"((?:\p{Han}(?: *[\p{Han}·]){1,19}|\p{Latin}[\p{Latin}'’.-]*(?: +\p{Latin}[\p{Latin}'’.-]*){0,4}))"))},
+        {Category::Gender, QStringLiteral(R"(性 *别(?= *:))"),
+         regex(QStringLiteral(R"([男女](?: *性)?(?= *(?:[,.。;；、]|$)))"))},
+        {Category::BirthDate, QStringLiteral(R"(出 *生(?: *日 *期| *年 *月(?: *日)?)?(?= *:))"),
+         regex(QStringLiteral(R"(%1|[0-9](?: *[0-9]){3} *([./-]) *[0-9](?: *[0-9])? *\1 *[0-9](?: *[0-9])?(?! *[0-9]))")
+                   .arg(chineseBirthDate()))}
     }};
     return definitions;
+}
+
+const QString &unrelatedFieldPattern()
+{
+    static const auto pattern = QStringLiteral(
+        R"((?:性 *别|民 *族|出 *生(?: *日 *期)?|年 *龄|邮 *编|备 *注|签 *发 *机 *关|有 *效 *期|(?:订 *单|运 *单|工 *单|交 *易|快 *递|流 *水|客 *户|用 *户|商 *品) *(?:编 *号|单 *号|号(?: *码)?)|(?:物 *流|订 *单|签 *收|支 *付)? *状 *态|\b(?:nationality|birth(?: +date)?|email|zip|gender|sex|notes?|(?:order|tracking|customer|product) +(?:no\.?|number|id)|(?:delivery +)?status)\b))");
+    return pattern;
 }
 
 const QRegularExpression &fieldLabels()
@@ -299,10 +439,28 @@ const QRegularExpression &fieldLabels()
         for (const auto &field : fields()) {
             patterns.append(QStringLiteral("(%1)").arg(field.label));
         }
-        patterns.append(QStringLiteral(R"((?:性 *别|民 *族|出 *生|年 *龄|邮 *编|备 *注|签 *发 *机 *关|\b(?:nationality|birth|email|zip|gender|sex)\b)(?= *:))"));
+        patterns.append(QStringLiteral("(?:%1 *:)").arg(unrelatedFieldPattern()));
         return regex(patterns.join(u'|'));
     }();
     return labels;
+}
+
+const Field *labeledField(const QRegularExpressionMatch &label)
+{
+    const auto &definitions = fields();
+    for (size_t i = 0; i < definitions.size(); ++i) {
+        if (label.capturedStart(int(i) + 1) >= 0) {
+            return &definitions[i];
+        }
+    }
+    return nullptr;
+}
+
+const QRegularExpression &addressEnding()
+{
+    static const auto ending = regex(QStringLiteral(
+        R"((?:[省市区县镇乡村]|街 *道?|大 *道|路|巷|弄|公 *寓|大 *厦|花 *园|小 *区|工 *业 *园)(?= *[0-9#,.，、]| *$| +\p{Han})|(?:[0-9A-Z]+|[一二三四五六七八九十甲乙丙丁]+) *(?:号|栋|座|幢|楼|层|单 *元|室|房)|^(?:[号栋座幢楼层室房]|单 *元)(?: *[0-9]+| *$)|\b(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|court|ct|boulevard|blvd)\b|\b(?:unit|apt\.?|apartment|suite|floor|building|room) +[0-9A-Z]+\b|, *[A-Z]{2} +[0-9]{4,6}\b)"));
+    return ending;
 }
 
 qsizetype fieldLength(const Field &field, QStringView value)
@@ -318,6 +476,21 @@ qsizetype fieldLength(const Field &field, QStringView value)
     const auto match = field.value.matchView(value, 0, QRegularExpression::NormalMatch,
                                               QRegularExpression::AnchorAtOffsetMatchOption);
     const auto part = match.capturedView().trimmed();
+    if (field.category == Category::BirthDate) {
+        return validBirthDate(part) ? part.size() : 0;
+    }
+    if (field.category == Category::Address) {
+        qsizetype end = 0;
+        auto endings = addressEnding().globalMatchView(part);
+        while (endings.hasNext()) {
+            end = endings.next().capturedEnd();
+        }
+        return end;
+    }
+    if (field.category == Category::Name && !part.isEmpty() && part.front().script() == QChar::Script_Han
+        && !part.contains(u'·') && std::count_if(part.begin(), part.end(), [](QChar ch) { return !ch.isSpace(); }) > 4) {
+        return 0;
+    }
     const auto digits = std::count_if(part.begin(), part.end(), [](QChar character) {
         return character.isDigit();
     });
@@ -326,10 +499,10 @@ qsizetype fieldLength(const Field &field, QStringView value)
 
 QStringView continuationValue(const Line &line, const Line::Column &column)
 {
-    static const auto otherField = regex(QStringLiteral(
-        R"(^(?:(?:性 *别|民 *族|出 *生(?: *日 *期)?|年 *龄|邮 *编|签 *发 *机 *关|有 *效 *期|订 *单 *号)(?! *[路街巷弄])(?= *[:0-9男女]| +|$)|备 *注(?! *[路街巷弄])|\b(?:notes?|nationality|birth|email|zip|gender|sex|order +no\.?)\b))"));
+    static const auto otherField = regex(QStringLiteral("^%1(?! *[路街巷弄])(?= *[:0-9男女]| +|$)")
+                                             .arg(unrelatedFieldPattern()));
     const auto text = QStringView(line.text).mid(column.start, column.end - column.start);
-    if (otherField.matchView(text).hasMatch()) {
+    if (text.trimmed().isEmpty() || otherField.matchView(text).hasMatch()) {
         return {};
     }
     const auto label = fieldLabels().matchView(text).capturedStart();
@@ -341,8 +514,6 @@ bool canContinueField(const Field &field, QStringView before, QStringView next)
     static const auto numericPart = regex(QStringLiteral(R"(^\+? *[0-9XOQSILZBGT][0-9XOQSILZBGT \-‐‑–—]*$)"));
     static const auto passportPrefix = regex(QStringLiteral(R"(^[A-Z]{0,2}[0-9]{1,7}$)"));
     static const auto passportDigits = regex(QStringLiteral(R"(^[0-9]+$)"));
-    static const auto addressClue = regex(QStringLiteral(
-        R"((?:[省市区县镇乡村]|街 *道?|大 *道|路|巷|弄|公 *寓|大 *厦|花 *园|工 *业 *园)(?= *[0-9#]| *$)|(?:[0-9A-Z]+|[一二三四五六七八九十甲乙丙丁]+) *(?:号|栋|座|幢|楼|层|单 *元|室)|^(?:[号栋座幢楼层室]|单 *元)(?: *[0-9]+| *$)|\b(?:street|st|avenue|ave|road|rd|drive|dr|lane|ln|court|ct|boulevard|blvd)\b|\b(?:unit|apt\.?|apartment|suite|floor|building|room) +[0-9A-Z]+\b|, *[A-Z]{2} +[0-9]{4,6}\b)"));
     static const auto hanName = regex(QStringLiteral(R"(^[\p{Han}· ]+$)"));
     static const auto latinName = regex(QStringLiteral(
         R"(^\p{Latin}[\p{Latin}'’.-]*(?: +\p{Latin}[\p{Latin}'’.-]*){0,4}$)"));
@@ -363,7 +534,10 @@ bool canContinueField(const Field &field, QStringView before, QStringView next)
             && passportPrefix.match(prefix).hasMatch() && passportDigits.match(suffix).hasMatch();
     }
     case Category::Address:
-        return addressClue.matchView(next).hasMatch();
+        return addressEnding().matchView(next).hasMatch();
+    case Category::Gender:
+    case Category::BirthDate:
+        return before.isEmpty() && fieldLength(field, next) > 0;
     case Category::Name: {
         QString name = before.toString();
         if (!name.isEmpty()) {
@@ -381,7 +555,8 @@ bool canContinueField(const Field &field, QStringView before, QStringView next)
 }
 
 void findLabeledWrapped(const Field &field, const QVector<Line> &lines, qsizetype row,
-                        const Line::Column &value, const QRect &label, const QRect &bounds, QVector<Match> &matches)
+                        const Line::Column &value, const QRect &label, const QRect &bounds, QVector<Match> &matches,
+                        const QImage *image)
 {
     Line wrapped;
     QRect previous = value.pixels.isEmpty() ? label : value.pixels;
@@ -414,17 +589,44 @@ void findLabeledWrapped(const Field &field, const QVector<Line> &lines, qsizetyp
         previous = following->column.pixels;
     }
     if (bestLength > 0) {
-        appendMatch(matches, bounds, field.category, wrapped, 0, bestLength);
+        appendMatch(matches, bounds, field.category, wrapped, 0, bestLength, 0, image);
     }
 }
 
-void findLabeled(const QVector<Line> &lines, qsizetype row, const QRect &bounds, QVector<Match> &matches)
+void findExecutionDetails(const Line &line, qsizetype start, QStringView tail, const QRect &bounds,
+                          QVector<Match> &matches, const QImage *image)
+{
+    // OCR 漏掉性别后的逗号时，要求后面紧跟完整的出生短语。
+    static const auto details = regex(QStringLiteral(
+        R"(^ *[,、] *(?:(?<gender>[男女]) *(?:[,、] *|(?=[.;。]|$|%1 *出 *生)))?(?:(?<birth>%1)(?= *出 *生))?)")
+                                          .arg(chineseBirthDate()));
+    const auto match = details.matchView(tail);
+    const auto gender = QStringLiteral("gender");
+    const auto birth = QStringLiteral("birth");
+    if (match.capturedStart(gender) >= 0) {
+        appendMatch(matches, bounds, Category::Gender, line, start + match.capturedStart(gender),
+                    match.capturedLength(gender), 0, image);
+    }
+    if (validBirthDate(match.capturedView(birth))) {
+        appendMatch(matches, bounds, Category::BirthDate, line, start + match.capturedStart(birth),
+                    match.capturedLength(birth), 0, image);
+    }
+}
+
+void findLabeled(const QVector<Line> &lines, qsizetype row, const QRect &bounds, QVector<Match> &matches,
+                 const QImage *image)
 {
     static const auto separator = regex(QStringLiteral(R"(^[ \t:#/]*)"));
+    static const auto executionPerson = regex(executionPersonLabel());
+    static const auto residence = regex(residenceLabel());
     const auto &line = lines.at(row);
     auto labels = fieldLabels().globalMatch(line.text);
     while (labels.hasNext()) {
         const auto label = labels.next();
+        const auto *field = labeledField(label);
+        if (!field) {
+            continue;
+        }
         const auto nextStart = labels.hasNext() ? labels.peekNext().capturedStart() : line.text.size();
         const auto fieldStart = label.capturedEnd();
         const QStringView tail = QStringView(line.text).mid(fieldStart, nextStart - fieldStart);
@@ -436,24 +638,24 @@ void findLabeled(const QVector<Line> &lines, qsizetype row, const QRect &bounds,
             value = value.left(columnEnd);
         }
         value = value.trimmed();
-        for (size_t i = 0; i < fields().size(); ++i) {
-            if (label.capturedStart(int(i) + 1) < 0) {
-                continue;
+        const bool execution = field->category == Category::Name && executionPerson.matchView(label.capturedView()).hasMatch();
+        const bool notice = execution || (field->category == Category::Address && residence.matchView(label.capturedView()).hasMatch())
+            || field->category == Category::Gender || field->category == Category::BirthDate;
+        const auto *noticeImage = notice ? image : nullptr;
+        const auto length = fieldLength(*field, value);
+        if (length > 0) {
+            appendMatch(matches, bounds, field->category, line, valueStart, length, 0, noticeImage);
+            if (execution) {
+                findExecutionDetails(line, valueStart + length, value.mid(length), bounds, matches, image);
             }
-            const auto &field = fields()[i];
-            const auto length = fieldLength(field, value);
-            if (length > 0) {
-                appendMatch(matches, bounds, field.category, line, valueStart, length);
-            }
-            if (nextStart == line.text.size() || columnEnd >= 0 || value.isEmpty()) {
-                const bool sharesColumn = value.isEmpty() || !tail.left(valueOffset).contains(columnSeparator);
-                const QRect labelPixels = sharesColumn
-                    ? matchPixels(line, label.capturedStart(), label.capturedLength(), 0).value(0) : QRect{};
-                const QRect valuePixels = matchPixels(line, valueStart, value.size(), 0).value(0);
-                findLabeledWrapped(field, lines, row, {valueStart, valueStart + value.size(), valuePixels},
-                                   labelPixels, bounds, matches);
-            }
-            break;
+        }
+        if (nextStart == line.text.size() || columnEnd >= 0 || value.isEmpty()) {
+            const bool sharesColumn = value.isEmpty() || !tail.left(valueOffset).contains(columnSeparator);
+            const QRect labelPixels = sharesColumn
+                ? textBounds(line, label.capturedStart(), label.capturedLength()) : QRect{};
+            const QRect valuePixels = textBounds(line, valueStart, value.size());
+            findLabeledWrapped(*field, lines, row, {valueStart, valueStart + value.size(), valuePixels},
+                               labelPixels, bounds, matches, noticeImage);
         }
     }
 }
@@ -488,6 +690,28 @@ void findMachineReadablePassport(const Line &line, const QRect &bounds, QVector<
             return;
         }
     }
+}
+
+QString unlabeledText(const Line &line)
+{
+    QString text = line.text;
+    auto labels = fieldLabels().globalMatch(line.text);
+    while (labels.hasNext()) {
+        const auto label = labels.next();
+        const auto *field = labeledField(label);
+        if (field && field->category != Category::Gender && field->category != Category::BirthDate) {
+            continue;
+        }
+        const auto nextLabel = labels.hasNext() ? labels.peekNext().capturedStart() : text.size();
+        auto valueStart = label.capturedEnd();
+        while (valueStart < nextLabel && line.text.at(valueStart).isSpace()) {
+            ++valueStart;
+        }
+        const auto columnEnd = line.text.indexOf(columnSeparator, valueStart);
+        const auto end = columnEnd >= 0 ? qMin(nextLabel, columnEnd) : nextLabel;
+        std::fill(text.begin() + label.capturedStart(), text.begin() + end, columnSeparator);
+    }
+    return text;
 }
 
 void findUnlabeled(const Line &line, const QRect &bounds, QVector<Match> &matches, qsizetype wrapAt = -1)
@@ -565,26 +789,69 @@ void findUnlabeledWrapped(const QVector<Line> &lines, qsizetype row, const QRect
         }
     }
 }
-}
-
-QVector<Match> detect(const QByteArray &tsv, const QSize &imageSize)
+std::optional<QVector<Match>> detectImage(const QByteArray &hocr, const QSize &imageSize, const QImage *image,
+                                         const TableGrid::Layout &grid, int scale, const QByteArray &tableHocr = {})
 {
     const QRect bounds(QPoint(), imageSize);
+    auto rows = OcrLayout::readHocr(hocr, bounds, scale);
+    if (!rows) {
+        return std::nullopt;
+    }
+    const auto alternate = tableHocr.isEmpty() ? std::nullopt : OcrLayout::readHocr(tableHocr, bounds, scale);
+    const auto table = image ? TableRedaction::detect(grid, *rows, *image, alternate.value_or(QVector<Row>{}))
+                             : QVector<Match>{};
     QVector<Match> matches;
     QVector<Line> lines;
-    for (auto &row : mergeRows(readRows(tsv, bounds))) {
+    for (auto &row : mergeRows(std::move(*rows))) {
         lines.append(textLine(std::move(row.words)));
     }
+    const auto *source = image && image->size() == imageSize ? image : nullptr;
     for (qsizetype i = 0; i < lines.size(); ++i) {
-        const auto &line = lines.at(i);
-        findLabeled(lines, i, bounds, matches);
+        findLabeled(lines, i, bounds, matches, source);
+    }
+    for (auto &line : lines) {
+        line.text = unlabeledText(line);
         findUnlabeled(line, bounds, matches);
         findMachineReadablePassport(line, bounds, matches);
     }
     for (qsizetype i = 0; i < lines.size(); ++i) {
         findUnlabeledWrapped(lines, i, bounds, matches);
     }
+    if (!table.isEmpty()) {
+        Categories fields;
+        for (const auto &match : table) {
+            fields |= match.category;
+        }
+        matches.erase(std::remove_if(matches.begin(), matches.end(), [&grid, fields](const Match &match) {
+            return fields.testFlag(match.category) && grid.pixels.contains(match.pixels.center());
+        }), matches.end());
+        matches.append(table);
+    }
     return matches;
+}
+}
+
+RecognitionImage prepare(const QImage &image)
+{
+    auto grid = TableGrid::find(image);
+    const int scale = TableGrid::recognitionScale(image, grid);
+    auto pixels = TableGrid::clearRules(image, grid);
+    if (scale != 1) {
+        pixels = pixels.scaled(image.size() * scale, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    return {std::move(pixels), std::move(grid), scale};
+}
+
+std::optional<QVector<Match>> detect(const QByteArray &hocr, const QSize &imageSize, const QImage *image)
+{
+    const auto *source = image && image->size() == imageSize ? image : nullptr;
+    return detectImage(hocr, imageSize, source, source ? TableGrid::find(*source) : TableGrid::Layout{}, 1);
+}
+
+std::optional<QVector<Match>> detect(const QByteArray &hocr, const QImage &source, const RecognitionImage &input,
+                                    const QByteArray &tableHocr)
+{
+    return detectImage(hocr, source.size(), &source, input.grid, input.scale, tableHocr);
 }
 
 QImage mosaic(const QImage &source, const QRect &pixels)

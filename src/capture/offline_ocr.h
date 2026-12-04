@@ -12,7 +12,7 @@ class QProcess;
 class OfflineOcr final : public QObject
 {
 public:
-    enum class Output { Text, WordBoxes };
+    enum class Output { Text, CharacterBoxes, TableBoxes };
     enum class Error { None, Unavailable, InvalidImage, StartFailed, Failed, TimedOut };
     using Completion = std::function<void(const QByteArray &, Error)>;
 

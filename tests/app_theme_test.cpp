@@ -1,28 +1,64 @@
 #include "ui/app_theme.h"
 
 #include <QApplication>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QPalette>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest>
 
+namespace {
+class BackdropWindow final : public QWidget
+{
+public:
+    explicit BackdropWindow(bool acrylic) : m_acrylic(acrylic)
+    {
+        setAttribute(Qt::WA_TranslucentBackground);
+        resize(160, 120);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override { paintWindowBackdrop(*this, m_acrylic); }
+
+private:
+    bool m_acrylic;
+};
+}
+
 class AppThemeTest final : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void initTestCase();
+    void usesProportionalInterfaceFont();
     void changesOpenWidgetsAndSavesPreference();
+    void keepsTheAcrylicBackgroundSlightlyTransparent_data();
+    void keepsTheAcrylicBackgroundSlightlyTransparent();
+    void paintsStraightEdgesFullyAtFractionalScale();
+
+private:
+    QTemporaryDir m_settings;
 };
+
+void AppThemeTest::initTestCase()
+{
+    QVERIFY(m_settings.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+    qApp->setOrganizationName(QStringLiteral("JiejuTests"));
+    applyAppTheme(*qApp);
+}
+
+void AppThemeTest::usesProportionalInterfaceFont()
+{
+    const QFontMetrics metrics(qApp->font());
+    QVERIFY(metrics.horizontalAdvance(QStringLiteral("WWWW")) > metrics.horizontalAdvance(QStringLiteral("iiii")));
+}
 
 void AppThemeTest::changesOpenWidgetsAndSavesPreference()
 {
-    QTemporaryDir settings;
-    QVERIFY(settings.isValid());
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
-    qApp->setOrganizationName(QStringLiteral("JiejuTests"));
-    applyAppTheme(*qApp);
     QCOMPARE(appTheme(), AppTheme::Dark);
 
     QFrame panel;
@@ -43,6 +79,48 @@ void AppThemeTest::changesOpenWidgetsAndSavesPreference()
     setAppTheme(AppTheme::Dark);
     QCOMPARE(QSettings().value(QStringLiteral("appearance/theme")).toString(), QStringLiteral("dark"));
     QVERIFY(surfacePixel().lightness() < 100);
+}
+
+void AppThemeTest::keepsTheAcrylicBackgroundSlightlyTransparent_data()
+{
+    QTest::addColumn<bool>("light");
+    QTest::addColumn<int>("minimumAlpha");
+    QTest::addColumn<int>("maximumAlpha");
+    QTest::newRow("dark") << false << 165 << 185;
+    QTest::newRow("light") << true << 200 << 222;
+}
+
+void AppThemeTest::keepsTheAcrylicBackgroundSlightlyTransparent()
+{
+    QFETCH(bool, light);
+    QFETCH(int, minimumAlpha);
+    QFETCH(int, maximumAlpha);
+    setAppTheme(light ? AppTheme::Light : AppTheme::Dark);
+
+    BackdropWindow acrylic(true);
+    const auto surface = acrylic.grab().toImage();
+    const int alpha = surface.pixelColor(surface.rect().center()).alpha();
+    QVERIFY(alpha >= minimumAlpha && alpha <= maximumAlpha);
+    QCOMPARE(surface.pixelColor(0, 0).alpha(), 0);
+
+    BackdropWindow opaque(false);
+    const auto fallback = opaque.grab().toImage();
+    QCOMPARE(fallback.pixelColor(fallback.rect().center()).alpha(), 255);
+    QCOMPARE(fallback.pixelColor(0, 0).alpha(), 0);
+}
+
+void AppThemeTest::paintsStraightEdgesFullyAtFractionalScale()
+{
+    BackdropWindow window(false);
+    window.resize(162, 122);
+    QImage surface(QSize(203, 153), QImage::Format_ARGB32_Premultiplied);
+    surface.setDevicePixelRatio(1.25);
+    surface.fill(Qt::transparent);
+    window.render(&surface);
+
+    QCOMPARE(surface.pixelColor(surface.width() - 1, surface.height() / 2).alpha(), 255);
+    QCOMPARE(surface.pixelColor(surface.width() / 2, surface.height() - 1).alpha(), 255);
+    QCOMPARE(surface.pixelColor(0, 0).alpha(), 0);
 }
 
 QTEST_MAIN(AppThemeTest)

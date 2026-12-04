@@ -1,5 +1,7 @@
 #include "stitch_dialog.h"
+#include "ui/app_theme.h"
 #include "ui/resize_handles.h"
+#include "ui/window_chrome.h"
 
 #include <QApplication>
 #include <QDialogButtonBox>
@@ -384,18 +386,29 @@ private:
 };
 
 StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
-    : QDialog(parent), m_preview(new Preview(images, this)), m_dimensions(new QLabel(this)),
+    : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint | Qt::CustomizeWindowHint),
+      m_preview(new Preview(images, this)), m_dimensions(new QLabel(this)),
       m_error(new QLabel(this)), m_save(nullptr)
 {
     setObjectName(QStringLiteral("stitchDialog"));
     setWindowTitle(tr("拼接截图"));
-    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
     setWindowModality(Qt::WindowModal);
     resize(720, 540);
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(20, 18, 20, 18);
     layout->setSpacing(12);
+
+    auto *header = new WindowHeader(this);
+    auto *heading = new QHBoxLayout(header);
+    heading->setContentsMargins(0, 0, 0, 0);
+    auto *title = new QLabel(windowTitle(), header);
+    title->setObjectName(QStringLiteral("appTitle"));
+    heading->addWidget(title, 1);
+    auto *close = header->makeCloseButton();
+    close->setAutoDefault(false);
+    heading->addWidget(close);
+    layout->addWidget(header);
 
     auto *directions = new QHBoxLayout;
     auto *horizontal = new QRadioButton(tr("横向"), this);
@@ -436,11 +449,24 @@ StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
     }
     installEventFilter(m_preview);
     refreshSummary();
+    m_acrylic = enableWindowBackdrop(*this);
+    applyCustomWindowFrame(*this);
 }
 
 const QImage &StitchDialog::resultImage() const
 {
     return m_result;
+}
+
+bool StitchDialog::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
+{
+    return (eventType == "windows_generic_MSG" && handleCustomWindowFrame(message, result))
+        || QDialog::nativeEvent(eventType, message, result);
+}
+
+void StitchDialog::paintEvent(QPaintEvent *)
+{
+    paintWindowBackdrop(*this, m_acrylic);
 }
 
 void StitchDialog::done(int result)

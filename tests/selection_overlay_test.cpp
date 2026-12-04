@@ -1,6 +1,7 @@
 #include "capture/selection_overlay.h"
 #include "capture/screenshot_redaction.h"
 #include "capture/text_recognition_panel.h"
+#include "ocr_layout_fixture.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -16,6 +17,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSettings>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStyleOptionSpinBox>
@@ -106,6 +108,7 @@ private slots:
     void extractsAndCopiesTextFromCaptureToolbar();
     void highlightsAndSelectsTheTopWindow();
     void showsToolNameOnHover();
+    void showsSaveDirectoryBelowToolbar();
     void slidesToolbarHighlightAfterDwell();
     void deletesOnlyTheSelectedAnnotation();
 };
@@ -978,10 +981,9 @@ void SelectionOverlayTest::movesResizesAndUndoesMosaicAtPhysicalPixels()
 void SelectionOverlayTest::recognizesRedactionFieldsAndBoxes()
 {
     using ScreenshotRedaction::Category;
-    QByteArray tsv("level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n");
-    const auto word = [&tsv](int row, int x, int width, const QString &text, int block = 1, double confidence = 96.5) {
-        tsv += QStringLiteral("5\t1\t%1\t1\t%2\t1\t%3\t%4\t%5\t18\t%6\t%7\n")
-            .arg(block).arg(row + 1).arg(x).arg(row * 34 + 10).arg(width).arg(confidence).arg(text).toUtf8();
+    OcrLayoutFixture fixture;
+    const auto word = [&fixture](int row, int x, int width, const QString &text, int block = 1, int confidence = 96) {
+        fixture.addWord(row * 2 + block, QRect(x, row * 34 + 10, width, 18), text, confidence);
     };
     word(0, 10, 14, QStringLiteral("身"));
     word(0, 26, 14, QStringLiteral("份"));
@@ -1010,7 +1012,9 @@ void SelectionOverlayTest::recognizesRedactionFieldsAndBoxes()
     word(12, 10, 110, QStringLiteral("L898902C36"));
     word(12, 122, 345, QStringLiteral("UTO7408122F1204159ZE184226B<<<<<10"));
 
-    const auto matches = ScreenshotRedaction::detect(tsv, QSize(800, 490));
+    const auto result = ScreenshotRedaction::detect(fixture.data(), QSize(800, 490));
+    QVERIFY(result);
+    const auto &matches = *result;
     QCOMPARE(matches.size(), 8);
     const auto covers = [&matches](Category category, const QRect &rect) {
         return std::any_of(matches.cbegin(), matches.cend(), [category, rect](const auto &match) {
@@ -1053,7 +1057,7 @@ void SelectionOverlayTest::appliesOfflineRedactionToExtractionAndPng()
     dragSelection(overlay, QPoint(60, 65), QPoint(610, 250));
     auto *mosaic = overlay.findChild<QPushButton *>(QStringLiteral("mosaicSelection"));
     auto *pointer = overlay.findChild<QPushButton *>(QStringLiteral("pointerAnnotation"));
-    auto *phone = overlay.findChild<QPushButton *>(QStringLiteral("redactPhone"));
+    auto *all = overlay.findChild<QPushButton *>(QStringLiteral("redactAll"));
     auto *passport = overlay.findChild<QPushButton *>(QStringLiteral("redactPassport"));
     auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
     auto *download = overlay.findChild<QPushButton *>(QStringLiteral("downloadSelection"));
@@ -1061,9 +1065,9 @@ void SelectionOverlayTest::appliesOfflineRedactionToExtractionAndPng()
     auto *pin = overlay.findChild<QPushButton *>(QStringLiteral("pinSelection"));
     auto *extract = overlay.findChild<QPushButton *>(QStringLiteral("extractSelectionText"));
     auto *status = overlay.findChild<QLabel *>(QStringLiteral("redactionStatus"));
-    QVERIFY(mosaic && pointer && phone && passport && confirm && download && saveToDirectory && pin && extract && status);
+    QVERIFY(mosaic && pointer && all && passport && confirm && download && saveToDirectory && pin && extract && status);
     QTest::mouseClick(mosaic, Qt::LeftButton);
-    phone->click();
+    all->click();
     QVERIFY(!confirm->isEnabled() && !download->isEnabled() && !saveToDirectory->isEnabled()
             && !pin->isEnabled() && !extract->isEnabled());
     QVERIFY(status->text().contains(QStringLiteral("正在识别")));
@@ -1072,7 +1076,7 @@ void SelectionOverlayTest::appliesOfflineRedactionToExtractionAndPng()
     QVERIFY(confirm->isEnabled());
     QVERIFY(status->text().contains(QStringLiteral("选区已变更")));
     dragSelection(overlay, QPoint(617, 195), QPoint(610, 195));
-    phone->click();
+    all->click();
     QSignalSpy captured(&overlay, &SelectionOverlay::captured);
     QTest::mouseClick(pointer, Qt::LeftButton);
     QTest::keyClick(&overlay, Qt::Key_Return);
@@ -1097,7 +1101,7 @@ void SelectionOverlayTest::appliesOfflineRedactionToExtractionAndPng()
     dragSelection(overlay, maskInterior, movedInterior);
     const QImage movedPreview = overlay.grab().toImage();
     QCOMPARE(movedPreview.pixelColor((QPointF(movedInterior) * movedPreview.devicePixelRatio()).toPoint()),
-             QColor(Qt::black));
+             QColor(Qt::white));
     QTest::keyClick(&overlay, Qt::Key_Z, Qt::ControlModifier);
 
     QTest::mouseClick(mosaic, Qt::LeftButton);
@@ -1141,9 +1145,17 @@ void SelectionOverlayTest::appliesOfflineRedactionToExtractionAndPng()
     QCOMPARE(QApplication::clipboard()->image(), crop);
     const int left = fullLeft - 120;
     const int right = fullRight - 120;
+    const QImage original = desktop.copy(120, 130, 1100, 370).convertToFormat(crop.format());
+    const QRect phonePixels(left, 90, right - left, 60);
+    QVERIFY(crop.copy(phonePixels) != original.copy(phonePixels));
+    QCOMPARE(crop.copy(QRect(0, 90, left - 4, 60)), original.copy(QRect(0, 90, left - 4, 60)));
+    QCOMPARE(crop.copy(QRect(0, 175, crop.width(), 68)), original.copy(QRect(0, 175, crop.width(), 68)));
+    bool hasMosaicTone = false;
     for (int x = left + 6; x < right - 5; ++x) {
-        QCOMPARE(crop.pixelColor(x, 110), QColor(Qt::black));
+        const int lightness = crop.pixelColor(x, 110).lightness();
+        hasMosaicTone |= lightness > 32 && lightness < 240;
     }
+    QVERIFY(hasMosaicTone);
     QCOMPARE(crop.pixelColor(left + 20, 65), QColor(Qt::white));
 }
 
@@ -1166,6 +1178,52 @@ void SelectionOverlayTest::showsToolNameOnHover()
     QEvent leave(QEvent::Leave);
     QApplication::sendEvent(button, &leave);
     QVERIFY(!hint->isVisible());
+}
+
+void SelectionOverlayTest::showsSaveDirectoryBelowToolbar()
+{
+    QTemporaryDir preferences;
+    QVERIFY(preferences.isValid());
+    const auto format = QSettings::defaultFormat();
+    const auto organization = QCoreApplication::organizationName();
+    const auto restoreSettings = qScopeGuard([format, organization] {
+        QSettings::setDefaultFormat(format);
+        QCoreApplication::setOrganizationName(organization);
+    });
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QCoreApplication::setOrganizationName(QStringLiteral("JiejuDirectoryHoverTest"));
+
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), sampleDesktop());
+    overlay.resize(620, 420);
+    overlay.show();
+    dragSelection(overlay, QPoint(80, 30), QPoint(420, 395));
+    auto *button = overlay.findChild<QPushButton *>(QStringLiteral("saveSelectionToDirectory"));
+    auto *hint = overlay.findChild<QLabel *>(QStringLiteral("selectionToolHint"));
+    auto *toolbar = overlay.findChild<QWidget *>(QStringLiteral("selectionTools"));
+    QVERIFY(button && hint && toolbar && button->isVisible());
+    const auto enter = [button, &overlay] {
+        const QPoint center = button->rect().center();
+        QEnterEvent event(center, button->mapTo(&overlay, center), button->mapToGlobal(center));
+        QApplication::sendEvent(button, &event);
+    };
+    enter();
+    QVERIFY(hint->isVisible());
+    QVERIFY(hint->text().contains(QStringLiteral("首次使用时选择目录")));
+    QVERIFY(hint->geometry().top() > toolbar->geometry().bottom());
+
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(button, &leave);
+    QVERIFY(!hint->isVisible());
+    const auto directory = preferences.filePath(QStringLiteral("截图目录"));
+    QVERIFY(QDir().mkdir(directory));
+    QSettings().setValue(QStringLiteral("output/screenshotDirectory"), directory);
+    enter();
+    const auto lines = hint->text().split(u'\n');
+    QCOMPARE(lines.first(), QStringLiteral("存储到指定目录"));
+    QCOMPARE(lines.mid(1).join(QString()), QDir::toNativeSeparators(directory));
+    QVERIFY(hint->geometry().top() > toolbar->geometry().bottom());
+    QVERIFY(overlay.rect().contains(hint->geometry()));
 }
 
 void SelectionOverlayTest::slidesToolbarHighlightAfterDwell()

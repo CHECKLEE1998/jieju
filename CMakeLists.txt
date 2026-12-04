@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Jieju VERSION 1.1.0 LANGUAGES CXX)
+project(Jieju VERSION 1.1.1 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
@@ -18,6 +18,13 @@ target_include_directories(png_output PUBLIC src)
 target_compile_features(png_output PUBLIC cxx_std_17)
 target_link_libraries(png_output PUBLIC Qt6::Gui)
 
+set(redaction_detection_sources
+    src/capture/ocr_layout.cpp
+    src/capture/screenshot_redaction.cpp
+    src/capture/table_grid.cpp
+    src/capture/table_redaction.cpp
+)
+
 set(selection_sources
     src/capture/selection_overlay.cpp
     src/capture/selection_edit.cpp
@@ -29,7 +36,7 @@ set(selection_sources
     src/capture/annotation_layer.cpp
     src/capture/annotation_options.cpp
     src/capture/offline_ocr.cpp
-    src/capture/screenshot_redaction.cpp
+    ${redaction_detection_sources}
     src/capture/text_recognition_panel.cpp
     src/output/png_dialog.cpp
     src/output/screenshot_directory.cpp
@@ -106,13 +113,15 @@ if(BUILD_TESTING)
     target_link_libraries(app_theme_test PRIVATE Qt6::Widgets Qt6::Test)
     if(WIN32)
         target_link_libraries(app_theme_test PRIVATE dwmapi)
+        add_test(NAME app_theme_test COMMAND app_theme_test -platform windows -o -,txt)
+    else()
+        add_test(NAME app_theme_test COMMAND app_theme_test -platform offscreen -o -,txt)
     endif()
-    add_test(NAME app_theme_test COMMAND app_theme_test -platform offscreen -o -,txt)
 
     qt_add_executable(update_release_test tests/update_release_test.cpp ${update_sources})
     target_include_directories(update_release_test PRIVATE src)
     target_compile_features(update_release_test PRIVATE cxx_std_17)
-    target_link_libraries(update_release_test PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+    target_link_libraries(update_release_test PRIVATE Qt6::Gui Qt6::Network Qt6::Test)
     add_test(NAME update_release_test COMMAND update_release_test -o -,txt)
 
     qt_add_executable(shortcut_dialog_test
@@ -145,7 +154,7 @@ if(BUILD_TESTING)
 
     qt_add_executable(screenshot_redaction_test
         tests/screenshot_redaction_test.cpp
-        src/capture/screenshot_redaction.cpp
+        ${redaction_detection_sources}
     )
     target_include_directories(screenshot_redaction_test PRIVATE src)
     target_compile_features(screenshot_redaction_test PRIVATE cxx_std_17)
@@ -175,9 +184,18 @@ if(BUILD_TESTING)
     target_link_libraries(history_panel_test PRIVATE png_output Qt6::Widgets Qt6::Test)
     add_test(NAME history_panel_test COMMAND history_panel_test -platform offscreen -o -,txt)
 
-    qt_add_executable(stitch_dialog_test tests/stitch_dialog_test.cpp src/stitching/stitch_dialog.cpp)
+    qt_add_executable(stitch_dialog_test
+        tests/stitch_dialog_test.cpp
+        src/stitching/stitch_dialog.cpp
+        src/ui/app_theme.cpp
+        src/ui/tool_icons.cpp
+        src/ui/window_chrome.cpp
+    )
     target_include_directories(stitch_dialog_test PRIVATE src)
     target_compile_features(stitch_dialog_test PRIVATE cxx_std_17)
     target_link_libraries(stitch_dialog_test PRIVATE Qt6::Widgets Qt6::Test)
+    if(WIN32)
+        target_link_libraries(stitch_dialog_test PRIVATE dwmapi user32)
+    endif()
     add_test(NAME stitch_dialog_test COMMAND stitch_dialog_test -platform offscreen -o -,txt)
 endif()

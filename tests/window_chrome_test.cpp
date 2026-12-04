@@ -9,6 +9,7 @@ class WindowChromeTest final : public QObject
 
 private slots:
     void keepsTheFrameHiddenWhenQtChangesWindowFlags();
+    void removesNativeEdgesWhileKeepingResizeSupport();
 };
 
 void WindowChromeTest::keepsTheFrameHiddenWhenQtChangesWindowFlags()
@@ -26,6 +27,20 @@ void WindowChromeTest::keepsTheFrameHiddenWhenQtChangesWindowFlags()
     window.setWindowFlag(Qt::WindowStaysOnTopHint, true);
     QCOMPARE(style() & systemButtons, LONG_PTR(0));
     QVERIFY(window.windowFlags().testFlag(Qt::FramelessWindowHint));
+}
+
+void WindowChromeTest::removesNativeEdgesWhileKeepingResizeSupport()
+{
+    QWidget window;
+    applyCustomWindowFrame(window);
+    const auto native = reinterpret_cast<HWND>(window.winId());
+    constexpr LONG_PTR edges = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+    const LONG_PTR style = GetWindowLongPtrW(native, GWL_EXSTYLE);
+    SetWindowLongPtrW(native, GWL_EXSTYLE, style | edges);
+
+    applyCustomWindowFrame(window);
+    QCOMPARE(GetWindowLongPtrW(native, GWL_EXSTYLE) & edges, LONG_PTR(0));
+    QVERIFY(GetWindowLongPtrW(native, GWL_STYLE) & WS_THICKFRAME);
 }
 
 QTEST_MAIN(WindowChromeTest)

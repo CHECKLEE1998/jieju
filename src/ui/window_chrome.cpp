@@ -17,6 +17,12 @@ DWORD customFrameStyle(DWORD style, bool resizable)
     constexpr DWORD frameBits = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME;
     return (style & ~frameBits) | (resizable ? WS_THICKFRAME : 0);
 }
+
+DWORD customFrameExStyle(DWORD style)
+{
+    constexpr DWORD edgeBits = WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+    return style & ~edgeBits;
+}
 }
 #endif
 
@@ -61,6 +67,11 @@ void applyCustomWindowFrame(QWidget &window, bool resizable)
         if (style != desired) {
             SetWindowLongPtr(native, GWL_STYLE, LONG_PTR(desired));
         }
+        const DWORD extendedStyle = DWORD(GetWindowLongPtr(native, GWL_EXSTYLE));
+        const DWORD desiredExtendedStyle = customFrameExStyle(extendedStyle);
+        if (extendedStyle != desiredExtendedStyle) {
+            SetWindowLongPtr(native, GWL_EXSTYLE, LONG_PTR(desiredExtendedStyle));
+        }
         // 保留系统阴影和圆角，同时去掉 Windows 11 绘制的主题色窗口外线。
         constexpr DWORD cornerPreferenceAttribute = 33;
         constexpr DWORD borderColorAttribute = 34;
@@ -80,9 +91,13 @@ bool handleCustomWindowFrame(const void *message, qintptr *result, bool resizabl
 {
 #ifdef Q_OS_WIN
     const auto &native = *static_cast<const MSG *>(message);
-    if (native.message == WM_STYLECHANGING && int(native.wParam) == GWL_STYLE) {
-        auto *style = reinterpret_cast<STYLESTRUCT *>(native.lParam);
-        style->styleNew = customFrameStyle(style->styleNew, resizable);
+    if (native.message == WM_STYLECHANGING) {
+        auto &style = *reinterpret_cast<STYLESTRUCT *>(native.lParam);
+        if (int(native.wParam) == GWL_STYLE) {
+            style.styleNew = customFrameStyle(style.styleNew, resizable);
+        } else if (int(native.wParam) == GWL_EXSTYLE) {
+            style.styleNew = customFrameExStyle(style.styleNew);
+        }
         return false;
     }
     if (native.message == WM_NCCALCSIZE) {

@@ -6,6 +6,7 @@
 #include "text_recognition_panel.h"
 #include "output/image_clipboard.h"
 #include "output/png_dialog.h"
+#include "output/screenshot_directory.h"
 #include "ui/resize_handles.h"
 #include "ui/tool_icons.h"
 
@@ -13,6 +14,7 @@
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QContextMenuEvent>
+#include <QDir>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -25,6 +27,7 @@
 #include <QPointer>
 #include <QScreen>
 #include <QShortcut>
+#include <QTextLayout>
 #include <QToolTip>
 #include <QVBoxLayout>
 #include <QWindow>
@@ -33,6 +36,29 @@
 #include <utility>
 
 namespace {
+constexpr int toolHintGap = 6;
+constexpr int toolHintHorizontalInset = 18;
+constexpr int toolHintVerticalInset = 10;
+constexpr int folderHintLines = 3;
+
+QString wrapFolderHint(const QString &path, const QFont &font, int width)
+{
+    const QFontMetrics metrics(font);
+    if (metrics.horizontalAdvance(path) <= width) {
+        return path;
+    }
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAnywhere);
+    QTextLayout layout(path, font);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    auto line = layout.createLine();
+    line.setLineWidth(width);
+    const auto split = line.textLength();
+    layout.endLayout();
+    return path.left(split) + u'\n' + metrics.elidedText(path.mid(split), Qt::ElideMiddle, width);
+}
+
 ToolGlyph annotationGlyph(AnnotationTool tool)
 {
     switch (tool) {
@@ -81,6 +107,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     m_toolHint->setObjectName(QStringLiteral("selectionToolHint"));
     m_toolHint->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_toolHint->setAlignment(Qt::AlignCenter);
+    m_toolHint->setTextFormat(Qt::PlainText);
     m_toolHint->setStyleSheet(QStringLiteral(R"(
         QLabel { color: palette(window-text); background: palette(alternate-base); border: 1px solid palette(mid);
                  border-radius: 6px; padding: 4px 8px; }
@@ -122,13 +149,13 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
                                 toolColor, tr("贴到桌面"), tr("贴到桌面（P）"));
     auto *download = selectionButton(m_toolbar, QStringLiteral("downloadSelection"), ToolGlyph::Save,
                                      toolColor, tr("下载 PNG"), tr("下载 PNG（Ctrl+S）"));
-    auto *saveToDirectory = selectionButton(m_toolbar, QStringLiteral("saveSelectionToDirectory"),
-                                            ToolGlyph::FolderSave, toolColor,
-                                            tr("存储到指定目录"), tr("存储到指定目录"));
-    m_captureActions = {extract, pin, download, saveToDirectory, confirm};
+    m_saveToDirectoryButton = selectionButton(m_toolbar, QStringLiteral("saveSelectionToDirectory"),
+                                             ToolGlyph::FolderSave, toolColor,
+                                             tr("存储到指定目录"), tr("存储到指定目录"));
+    m_captureActions = {extract, pin, download, m_saveToDirectoryButton, confirm};
     m_toolbar->addButton(extract);
     m_toolbar->addButton(m_scrollButton);
-    m_toolbar->addAdjacentButtons({pin, download, saveToDirectory});
+    m_toolbar->addAdjacentButtons({pin, download, m_saveToDirectoryButton});
     m_toolbar->addButton(cancel);
     m_toolbar->addButton(confirm);
     m_toolbar->adjustSize();
@@ -180,7 +207,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     connect(cancel, &QPushButton::clicked, this, &SelectionOverlay::cancelSelection);
     connect(pin, &QPushButton::clicked, this, [this] { finishSelection(true); });
     connect(download, &QPushButton::clicked, this, &SelectionOverlay::downloadSelection);
-    connect(saveToDirectory, &QPushButton::clicked, this, &SelectionOverlay::saveSelectionToDirectory);
+    connect(m_saveToDirectoryButton, &QPushButton::clicked, this, &SelectionOverlay::saveSelectionToDirectory);
     connect(confirm, &QPushButton::clicked, this, [this] { finishSelection(false); });
     connect(screen, &QScreen::geometryChanged, this, &SelectionOverlay::cancelSelection);
 
@@ -280,16 +307,28 @@ void SelectionOverlay::updateToolHint()
     if (!m_hoveredTool || !m_toolbar->isVisible()) {
         return;
     }
-    constexpr int gap = 6;
-    m_toolHint->setText(m_hoveredTool->toolTip());
-    m_toolHint->setMaximumWidth(qMax(1, width() - 2 * gap));
+    const bool directoryHint = m_hoveredTool == m_saveToDirectoryButton;
+    const int maxWidth = qMax(1, width() - 2 * toolHintGap);
+    QString text = m_hoveredTool->toolTip();
+    QString detail;
+    if (directoryHint) {
+        const auto directory = ScreenshotDirectory::configured();
+        detail = directory.isEmpty() ? tr("首次使用时选择目录") : QDir::toNativeSeparators(directory);
+        text += u'\n' + wrapFolderHint(detail, m_toolHint->font(), qMax(1, maxWidth - toolHintHorizontalInset));
+    }
+    m_toolHint->setText(text);
+    m_toolHint->setAccessibleDescription(detail);
+    m_toolHint->setMaximumWidth(maxWidth);
     m_toolHint->adjustSize();
     const QRect bar = m_toolbar->geometry();
     const int centerX = m_hoveredTool->mapTo(this, m_hoveredTool->rect().center()).x();
-    const int x = qBound(gap, centerX - m_toolHint->width() / 2, qMax(gap, width() - m_toolHint->width() - gap));
-    const int above = bar.top() - gap - m_toolHint->height();
-    const int y = above >= gap ? above : bar.bottom() + gap + 1;
-    if (y + m_toolHint->height() > height() - gap) {
+    const int maxX = qMax(toolHintGap, width() - m_toolHint->width() - toolHintGap);
+    const int x = qBound(toolHintGap, centerX - m_toolHint->width() / 2, maxX);
+    const int above = bar.top() - toolHintGap - m_toolHint->height();
+    const int below = bar.bottom() + toolHintGap + 1;
+    const int maxY = height() - m_toolHint->height() - toolHintGap;
+    const int y = (directoryHint && below <= maxY) || above < toolHintGap ? below : above;
+    if (y > maxY) {
         m_toolHint->hide();
         return;
     }
@@ -623,10 +662,13 @@ void SelectionOverlay::updateToolbar()
     const int toolbarHeight = m_toolbar->height();
     const int x = qBound(gap, qFloor(m_selection.right()) - toolbarWidth,
                          qMax(gap, width() - toolbarWidth - gap));
+    const int hintRoom = folderHintLines * m_toolHint->fontMetrics().lineSpacing()
+        + 2 * toolHintGap + toolHintVerticalInset;
+    const int maxY = qMax(gap, height() - toolbarHeight - hintRoom);
     int y = qCeil(m_selection.bottom()) + gap;
-    if (y + toolbarHeight + gap > height()) {
+    if (y > maxY) {
         const int above = qFloor(m_selection.top()) - toolbarHeight - gap;
-        y = above >= gap ? above : height() - toolbarHeight - gap;
+        y = above >= gap ? qMin(above, maxY) : maxY;
     }
     m_toolbar->move(x, qMax(gap, y));
     const QImage area = captureRegion(m_desktop, size(), QRectF(m_toolbar->geometry()));

@@ -1,16 +1,19 @@
 #include "update/app_updater.h"
 #include "update/update_release.h"
 
+#include <QBuffer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkProxy>
+#include <QNetworkReply>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 namespace {
@@ -37,6 +40,80 @@ QString downloadUrl(const QString &tag)
 
 const QString sha256 = QStringLiteral("sha256:") + QString::fromLatin1(checksum.toHex());
 
+const QUrl latestApi(QStringLiteral("https://api.github.com/repos/CHECKLEE1998/jieju/releases/latest"));
+const QUrl latestPage(QStringLiteral("https://github.com/CHECKLEE1998/jieju/releases/latest"));
+const QUrl releaseFeed(QStringLiteral("https://github.com/CHECKLEE1998/jieju/releases.atom"));
+
+struct HttpResponse
+{
+    int code = 404;
+    QByteArray body;
+    QUrl finalUrl;
+    QByteArray retryAfter;
+};
+
+class Reply final : public QNetworkReply
+{
+public:
+    Reply(const QNetworkRequest &request, QNetworkAccessManager::Operation operation,
+          const HttpResponse &response, QObject *parent) : QNetworkReply(parent)
+    {
+        setRequest(request);
+        setOperation(operation);
+        setUrl(response.finalUrl.isEmpty() ? request.url() : response.finalUrl);
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, response.code);
+        if (!response.retryAfter.isEmpty()) {
+            setRawHeader("Retry-After", response.retryAfter);
+        }
+        m_buffer.setData(response.body);
+        m_buffer.open(QIODevice::ReadOnly);
+        open(QIODevice::ReadOnly);
+        QTimer::singleShot(0, this, [this, status = response.code] {
+            if (isFinished()) {
+                return;
+            }
+            if (status >= 400) {
+                setError(QNetworkReply::UnknownContentError, QStringLiteral("HTTP %1").arg(status));
+            }
+            setFinished(true);
+            emit readyRead();
+            emit finished();
+        });
+    }
+
+    void abort() override
+    {
+        if (!isFinished()) {
+            setError(QNetworkReply::OperationCanceledError, QStringLiteral("Canceled"));
+            setFinished(true);
+            emit finished();
+        }
+    }
+
+    qint64 bytesAvailable() const override { return m_buffer.bytesAvailable() + QNetworkReply::bytesAvailable(); }
+
+protected:
+    qint64 readData(char *data, qint64 maximum) override { return m_buffer.read(data, maximum); }
+
+private:
+    QBuffer m_buffer;
+};
+
+class ScriptedNetwork final : public QNetworkAccessManager
+{
+public:
+    QHash<QUrl, QList<HttpResponse>> responses;
+    QList<QUrl> requested;
+
+protected:
+    QNetworkReply *createRequest(Operation operation, const QNetworkRequest &request, QIODevice *) override
+    {
+        requested.append(request.url());
+        auto &route = responses[request.url()];
+        return new Reply(request, operation, route.isEmpty() ? HttpResponse{} : route.takeFirst(), this);
+    }
+};
+
 void rejectProxyRequests(QTcpServer &server)
 {
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&server] {
@@ -62,6 +139,9 @@ private slots:
     void commitsOnlyVerifiedBytes();
     void startsOneAutomaticCheck();
     void announcesInstalledReleaseOnce();
+    void reusesLatestReleaseForInstalledNotes();
+    void fallsBackToGitHubWhenRateLimited();
+    void retriesNotesAfterTemporaryFailure();
     void ignoresUninstalledRelease();
     void announcesManualUpgradeIfReleaseNotesAreUnavailable();
 
@@ -203,6 +283,79 @@ void UpdateReleaseTest::announcesInstalledReleaseOnce()
     QSignalSpy announcement(&reopened, &AppUpdater::releaseNotesReady);
     reopened.start();
     QVERIFY(announcement.isEmpty());
+}
+
+void UpdateReleaseTest::reusesLatestReleaseForInstalledNotes()
+{
+    QSettings().setValue(QStringLiteral("update/lastStartedVersion"), QStringLiteral("1.1.0"));
+    ScriptedNetwork network;
+    const auto tag = QStringLiteral("v1.2.0");
+    network.responses[latestApi].append({200, releaseJson(tag, downloadUrl(tag), sha256)});
+
+    AppUpdater updater(network);
+    QSignalSpy announcement(&updater, &AppUpdater::releaseNotesReady);
+    updater.start();
+    QTRY_COMPARE(announcement.size(), 1);
+    QCOMPARE(updater.state(), AppUpdater::State::Current);
+    QCOMPARE(announcement.first(), (QVariantList{QStringLiteral("1.2.0"), releaseNotes}));
+    QCOMPARE(network.requested, (QList<QUrl>{latestApi}));
+}
+
+void UpdateReleaseTest::fallsBackToGitHubWhenRateLimited()
+{
+    QSettings().setValue(QStringLiteral("update/lastStartedVersion"), QStringLiteral("1.1.0"));
+    ScriptedNetwork network;
+    network.responses[latestApi].append({403, R"({"message":"API rate limit exceeded"})", {}, "60"});
+    const QUrl newer(QStringLiteral("https://github.com/CHECKLEE1998/jieju/releases/tag/v1.3.0"));
+    network.responses[latestPage] = {{200, {}, newer}, {200, {}, newer}};
+    network.responses[releaseFeed].append({200, R"(<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><link rel="alternate" href="https://github.com/CHECKLEE1998/jieju/releases/tag/v1.3.0"/>
+        <content type="html">&lt;p&gt;Other version&lt;/p&gt;</content></entry>
+      <entry><link rel="alternate" href="https://github.com/another/jieju/releases/tag/v1.2.0"/>
+        <content type="html">&lt;p&gt;Wrong repository&lt;/p&gt;</content></entry>
+      <entry><link rel="alternate" href="https://github.com/CHECKLEE1998/jieju/releases/tag/v1.2.0"/>
+        <content type="html">&lt;p&gt;Release &amp;amp; details&lt;/p&gt;</content></entry>
+    </feed>)"});
+
+    AppUpdater updater(network);
+    QSignalSpy announcement(&updater, &AppUpdater::releaseNotesReady);
+    updater.start();
+    QTRY_COMPARE(announcement.size(), 1);
+    QTRY_VERIFY(updater.hasAvailableUpdate());
+    QCOMPARE(announcement.first(), (QVariantList{QStringLiteral("1.2.0"), QStringLiteral("Release & details")}));
+    QVERIFY(updater.status().contains(QStringLiteral("1.3.0")));
+    updater.install();
+    QVERIFY(updater.state() != AppUpdater::State::Ready);
+    QCOMPARE(network.requested.size(), 3);
+
+    updater.check();
+    QTRY_VERIFY(updater.hasAvailableUpdate());
+    QCOMPARE(network.requested.count(latestApi), 1);
+    QCOMPARE(network.requested.count(latestPage), 2);
+}
+
+void UpdateReleaseTest::retriesNotesAfterTemporaryFailure()
+{
+    QSettings().setValue(QStringLiteral("update/lastStartedVersion"), QStringLiteral("1.1.0"));
+    ScriptedNetwork network;
+    const auto tag = QStringLiteral("v1.2.0");
+    network.responses[latestApi] = {{503, {}}, {200, releaseJson(tag, downloadUrl(tag), sha256)}};
+    network.responses[latestPage].append({200, {}, QUrl(QStringLiteral("https://github.com/CHECKLEE1998/jieju/releases/tag/v1.2.0"))});
+    network.responses[releaseFeed].append(HttpResponse{503, {}});
+
+    AppUpdater updater(network);
+    QSignalSpy announcement(&updater, &AppUpdater::releaseNotesReady);
+    updater.start();
+    QTRY_COMPARE(announcement.size(), 1);
+    QTRY_COMPARE(updater.state(), AppUpdater::State::Current);
+    updater.markReleaseNotesShown(QStringLiteral("1.2.0"));
+    QCOMPARE(QSettings().value(QStringLiteral("update/lastStartedVersion")).toString(), QStringLiteral("1.1.0"));
+
+    updater.check();
+    QTRY_COMPARE(announcement.size(), 2);
+    QCOMPARE(announcement.last(), (QVariantList{QStringLiteral("1.2.0"), releaseNotes}));
+    updater.markReleaseNotesShown(QStringLiteral("1.2.0"));
+    QCOMPARE(QSettings().value(QStringLiteral("update/lastStartedVersion")).toString(), QStringLiteral("1.2.0"));
 }
 
 void UpdateReleaseTest::ignoresUninstalledRelease()

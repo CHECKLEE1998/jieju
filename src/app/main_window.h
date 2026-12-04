@@ -34,8 +34,6 @@ protected:
     bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
 
 private:
-    enum class CaptureOrigin { Home, Minimized, Tray };
-
     void setupTray();
     void startCapture();
     void restoreWindow(const QString &status = {});
@@ -79,5 +77,4 @@ private:
     bool m_acrylic;
     bool m_capturing = false;
     bool m_quitting = false;
-    CaptureOrigin m_captureOrigin = CaptureOrigin::Home;
 };

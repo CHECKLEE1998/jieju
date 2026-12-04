@@ -203,12 +203,15 @@ void applyAppTheme(QApplication &app)
     auto *style = new AppStyle(QStringLiteral("Fusion"));
     app.setStyle(style);
     app.installEventFilter(style);
-#if defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Han, QStringLiteral("Microsoft YaHei UI"));
+    QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+#ifdef Q_OS_WIN
+    font.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI Variable"),
+                      QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei UI"), font.family()});
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Han,
+        {QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei")});
 #endif
-    QFont font = app.font();
-    font.setFamilies({QStringLiteral("Cascadia Mono"), QStringLiteral("Cascadia Code"),
-                      QStringLiteral("Consolas"), QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+#endif
     font.setPointSize(10);
     app.setFont(font);
     const auto stored = QSettings().value(QLatin1String(themeSetting)).toString();
@@ -261,15 +264,18 @@ void paintWindowBackdrop(QWidget &window, bool acrylic)
     QLinearGradient tint(0, 0, 1, 1);
     tint.setCoordinateMode(QGradient::ObjectMode);
     if (appTheme() == AppTheme::Light) {
-        tint.setColorAt(0, acrylic ? QColor(247, 249, 253, 224) : QColor("#f7f9fd"));
-        tint.setColorAt(1, acrylic ? QColor(225, 233, 244, 230) : QColor("#e1e9f4"));
+        tint.setColorAt(0, acrylic ? QColor(247, 249, 253, 212) : QColor("#f7f9fd"));
+        tint.setColorAt(1, acrylic ? QColor(225, 233, 244, 221) : QColor("#e1e9f4"));
     } else {
-        tint.setColorAt(0, acrylic ? QColor(39, 40, 45, 184) : QColor("#2c2d32"));
-        tint.setColorAt(1, acrylic ? QColor(23, 24, 27, 204) : QColor("#1b1c20"));
+        tint.setColorAt(0, acrylic ? QColor(39, 40, 45, 172) : QColor("#2c2d32"));
+        tint.setColorAt(1, acrylic ? QColor(23, 24, 27, 192) : QColor("#1b1c20"));
     }
     constexpr qreal cornerRadius = 12;
     QPainterPath surface;
     const qreal radius = window.isMaximized() ? 0 : cornerRadius;
-    surface.addRoundedRect(window.rect(), radius, radius);
+    // 对齐到物理像素，避免分数缩放时抗锯齿在直边留下一像素的半透明线。
+    const QTransform deviceTransform = painter.deviceTransform();
+    const QRectF deviceBounds = deviceTransform.mapRect(QRectF(window.rect())).toAlignedRect();
+    surface.addRoundedRect(deviceTransform.inverted().mapRect(deviceBounds), radius, radius);
     painter.fillPath(surface, tint);
 }

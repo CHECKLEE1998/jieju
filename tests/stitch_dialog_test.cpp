@@ -34,6 +34,7 @@ class StitchDialogTest : public QObject
     Q_OBJECT
 
 private slots:
+    void usesSharedWindowChromeAndCanBeClosed();
     void composesInSelectionOrderWithTransparentPadding_data();
     void composesInSelectionOrderWithTransparentPadding();
     void swapsDraggedImagesInTheOutput_data();
@@ -43,6 +44,22 @@ private slots:
     void keepsSavedImageWithinHistoryReaderLimit();
     void missingInputCannotBeSaved();
 };
+
+void StitchDialogTest::usesSharedWindowChromeAndCanBeClosed()
+{
+    StitchDialog dialog({solidImage(QSize(80, 40), Qt::red), solidImage(QSize(80, 40), Qt::green)});
+    QVERIFY(dialog.windowFlags().testFlag(Qt::FramelessWindowHint));
+    QVERIFY(dialog.testAttribute(Qt::WA_TranslucentBackground));
+    QCOMPARE(dialog.windowModality(), Qt::WindowModal);
+
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    auto *close = dialog.findChild<QPushButton *>(QStringLiteral("windowClose"));
+    QVERIFY(close && close->isVisible());
+    close->click();
+    QVERIFY(!dialog.isVisible());
+    QCOMPARE(dialog.result(), int(QDialog::Rejected));
+}
 
 void StitchDialogTest::composesInSelectionOrderWithTransparentPadding_data()
 {

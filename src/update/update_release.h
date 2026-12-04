@@ -4,6 +4,7 @@
 #include <QSaveFile>
 #include <QUrl>
 #include <QVersionNumber>
+#include <optional>
 
 struct UpdateRelease
 {
@@ -17,6 +18,8 @@ struct UpdateRelease
 };
 
 UpdateRelease readUpdateRelease(const QByteArray &json, const QVersionNumber &installedVersion);
+QVersionNumber readReleasePageVersion(const QUrl &url);
+std::optional<QString> readAtomReleaseNotes(const QByteArray &atom, const QVersionNumber &version);
 bool verifyUpdateInstaller(const QString &path, const UpdateRelease &release);
 
 class UpdateDownload

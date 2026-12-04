@@ -140,6 +140,7 @@ private:
     QLabel *m_redactionStatus = nullptr;
     QPushButton *m_mosaicButton = nullptr;
     QPushButton *m_scrollButton = nullptr;
+    QPushButton *m_saveToDirectoryButton = nullptr;
     QList<QPushButton *> m_captureActions;
     OfflineOcr m_redactionOcr;
     QVariantAnimation m_redactionScan;

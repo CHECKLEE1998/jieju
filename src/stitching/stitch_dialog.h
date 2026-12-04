@@ -15,6 +15,10 @@ public:
     const QImage &resultImage() const;
     void done(int result) override;
 
+protected:
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+    void paintEvent(QPaintEvent *) override;
+
 private:
     class Preview;
 
@@ -25,4 +29,5 @@ private:
     QLabel *m_error;
     QPushButton *m_save;
     QImage m_result;
+    bool m_acrylic = false;
 };
