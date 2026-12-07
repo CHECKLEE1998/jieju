@@ -1,9 +1,17 @@
 # 截居
 
+截居是一款开源 Windows 截图工具，支持分组管理历史截图、拾取多种颜色生成色卡和多图拼接。分享带有个人信息的截图前，也可以在本地自动打码。
+
+[下载 Windows x64 安装版](https://github.com/CHECKLEE1998/jieju/releases/latest/download/Jieju-Windows-x64-Setup.exe) · [下载便携 ZIP](https://github.com/CHECKLEE1998/jieju/releases/latest/download/Jieju-Windows-x64.zip)
+
+![截居操作演示，框选工单、离线打码、调整区域并保存 PNG，画面使用虚构数据](assets/demo/mosaic.gif)
+
 ## 使用
 
-[下载 Windows 版](https://github.com/CHECKLEE1998/jieju/releases/latest)。启动后按 **Ctrl+Shift+F11** 截图，按 **Enter** 复制并保存到历史，按 **Esc** 取消。快捷键可在「设置」修改。
+启动后按 **Ctrl+Shift+F11** 截图，按 **Enter** 复制并保存到历史，按 **Esc** 取消。快捷键可在「设置」修改。
 
+- **历史分组**　可重命名历史截图，拖动选中的截图到对应分组。
+- **配色拾取**　在截图中连续拾取多种颜色，确认后把色卡保存为图片。
 - **自动马赛克**　点「马赛克 → 用户信息」，离线识别表格和公告中的姓名、性别、地址等信息。打码区域可调整或删除。
 - **长截图与拼接**　滚动截取长图。按住 **Alt** 多选历史截图后，可横向或纵向拼接。
 - **贴图与提取文字**　按 **P** 把截图贴到桌面。截图和贴图都支持离线提取文字。
