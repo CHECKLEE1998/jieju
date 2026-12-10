@@ -1,5 +1,7 @@
 #include "annotation_options.h"
+#include "ui/rounded_surface.h"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -7,7 +9,6 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStyleOptionSpinBox>
-#include <QStylePainter>
 
 #include <array>
 
@@ -24,11 +25,10 @@ protected:
     {
         QStyleOptionSpinBox option;
         initStyleOption(&option);
-        QStylePainter painter(this);
-        const auto buttons = QStyle::SC_SpinBoxUp | QStyle::SC_SpinBoxDown;
-        QStyleOptionSpinBox field = option;
-        field.subControls &= ~buttons;
-        painter.drawComplexControl(QStyle::CC_SpinBox, field);
+        QPainter painter(this);
+        const auto colors = QApplication::palette();
+        UiSurface::draw(painter, option.rect, 5, colors.base(),
+                        QPen(hasFocus() ? colors.link() : colors.mid(), 1));
 
         painter.setRenderHint(QPainter::Antialiasing);
         for (const auto button : {QStyle::SC_SpinBoxUp, QStyle::SC_SpinBoxDown}) {
@@ -38,16 +38,16 @@ protected:
             const QRect rect = style()->subControlRect(QStyle::CC_SpinBox, &option, button, this);
             const QRectF background = QRectF(rect).adjusted(1, 1, -1, -1);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(option.palette.brush(active ? QPalette::Midlight : QPalette::Button));
-            painter.drawRoundedRect(background, 3, 3);
+            painter.setBrush(colors.brush(active ? QPalette::Midlight : QPalette::Button));
+            painter.drawPath(UiSurface::outline(background, 3));
 
             const QPointF center = background.center();
             const qreal direction = up ? -1.0 : 1.0;
             const QPointF arrow[] = {center + QPointF(-3.5, -1.5 * direction),
                                      center + QPointF(0, 2 * direction),
                                      center + QPointF(3.5, -1.5 * direction)};
-            painter.setPen(QPen(option.palette.color(enabled ? QPalette::Active : QPalette::Disabled,
-                                                     QPalette::ButtonText), 1.6,
+            painter.setPen(QPen(colors.color(enabled ? QPalette::Active : QPalette::Disabled,
+                                             QPalette::ButtonText), 1.6,
                                 Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             painter.drawPolyline(arrow, 3);
         }
@@ -66,12 +66,7 @@ AnnotationOptions::AnnotationOptions(QWidget *parent)
     setStyleSheet(QStringLiteral(R"(
         QFrame#annotationOptions { border: none; border-top: 1px solid palette(mid); }
         QLabel { color: palette(window-text); }
-        QPushButton { border: 2px solid transparent; border-radius: 5px; }
-        QPushButton:hover, QPushButton:focus { border-color: palette(link); }
-        QPushButton:checked { border-color: palette(window-text); }
-        QSpinBox { color: palette(text); background: palette(base); border: 1px solid palette(mid);
-                   border-radius: 5px; padding-left: 5px; }
-        QSpinBox:focus { border-color: palette(link); }
+        QSpinBox { color: palette(text); background: transparent; border: 1px solid transparent; padding-left: 5px; }
         QSpinBox::up-button, QSpinBox::down-button { width: 22px; }
     )"));
     auto *layout = new QHBoxLayout(this);
@@ -82,15 +77,13 @@ AnnotationOptions::AnnotationOptions(QWidget *parent)
                              QStringLiteral("annotationBlue")};
     const QString labels[] = {tr("红色"), tr("绿色"), tr("蓝色")};
     for (int i = 0; i < int(annotationColors.size()); ++i) {
-        auto *button = new QPushButton(this);
+        auto *button = new UiSurface::Button(this, UiSurface::Button::Surface::Swatch, 5, annotationColors[i]);
         button->setObjectName(names[i]);
         button->setAccessibleName(labels[i]);
         button->setToolTip(labels[i]);
         button->setCheckable(true);
         button->setFixedSize(33, 33);
         button->setCursor(Qt::PointingHandCursor);
-        button->setStyleSheet(QStringLiteral("QPushButton { background-color: %1; }"
-                                             "QPushButton:hover { background-color: %1; }").arg(annotationColors[i].name()));
         m_colors->addButton(button, i);
         layout->addWidget(button);
     }

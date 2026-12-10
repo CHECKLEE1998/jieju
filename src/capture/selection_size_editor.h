@@ -1,10 +1,10 @@
 #pragma once
 
-#include <QFrame>
+#include "ui/rounded_surface.h"
 
 class QSpinBox;
 
-class SelectionSizeEditor final : public QFrame
+class SelectionSizeEditor final : public UiSurface::Panel
 {
     Q_OBJECT
 

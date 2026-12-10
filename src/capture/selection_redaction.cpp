@@ -44,10 +44,7 @@ void SelectionOverlay::setupRedactionOptions()
     m_redactionOptions->setObjectName(QStringLiteral("redactionOptions"));
     m_redactionOptions->setStyleSheet(QStringLiteral(R"(
         QFrame#redactionOptions { border: none; border-top: 1px solid palette(mid); }
-        QPushButton { color: palette(window-text); background: palette(button); border: 1px solid palette(mid);
-                      border-radius: 6px; padding: 4px 6px; }
-        QPushButton:hover, QPushButton:focus { border-color: palette(link); background: palette(midlight); }
-        QPushButton:pressed { background: palette(highlight); }
+        QPushButton { color: palette(window-text); border: none; padding: 5px 7px; }
         QLabel { color: palette(window-text); }
     )"));
     auto *layout = new QVBoxLayout(m_redactionOptions);
@@ -59,7 +56,8 @@ void SelectionOverlay::setupRedactionOptions()
     m_redactionButtonsLayout->setSpacing(categorySpacing);
     const auto add = [this](const QString &name, const QString &label, const QString &hint,
                             Categories categories) {
-        auto *button = new QPushButton(label, m_redactionButtons);
+        auto *button = new UiSurface::Button(m_redactionButtons, UiSurface::Button::Surface::Bordered, 6);
+        button->setText(label);
         button->setObjectName(name);
         button->setToolTip(hint);
         button->setCursor(Qt::PointingHandCursor);

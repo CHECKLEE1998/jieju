@@ -45,5 +45,4 @@ private:
     QLabel *m_error;
     QStackedLayout *m_messages;
     std::function<QString(const QKeySequence &)> m_saveShortcut;
-    bool m_acrylic = false;
 };

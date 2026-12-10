@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QFrame>
+#include "ui/rounded_surface.h"
 #include <QList>
 #include <QPointer>
 #include <QRectF>
@@ -13,7 +13,7 @@ class QGridLayout;
 class QPainter;
 class QPushButton;
 
-class SelectionToolbar final : public QFrame
+class SelectionToolbar final : public UiSurface::Panel
 {
     Q_OBJECT
 

@@ -5,20 +5,38 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 
+namespace {
+class SizeField final : public QSpinBox
+{
+public:
+    explicit SizeField(QWidget *parent) : QSpinBox(parent)
+    {
+        setAttribute(Qt::WA_Hover);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        if (hasFocus()) {
+            UiSurface::draw(painter, rect(), 4, palette().base(), QPen(palette().link(), 1));
+        } else if (underMouse()) {
+            UiSurface::draw(painter, rect(), 4, palette().button());
+        }
+    }
+};
+}
+
 SelectionSizeEditor::SelectionSizeEditor(QWidget *parent)
-    : QFrame(parent), m_width(new QSpinBox(this)), m_height(new QSpinBox(this))
+    : UiSurface::Panel(parent, 7), m_width(new SizeField(this)), m_height(new SizeField(this))
 {
     setObjectName(QStringLiteral("selectionSizeEditor"));
     setAttribute(Qt::WA_NoMousePropagation);
     setCursor(Qt::ArrowCursor);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#selectionSizeEditor { background: palette(alternate-base); border: 1px solid palette(mid);
-                                     border-radius: 7px; }
         QLabel { color: palette(window-text); }
-        QSpinBox { color: palette(text); background: transparent; border: 1px solid transparent;
-                   border-radius: 4px; font-size: 13px; font-weight: 600; }
-        QSpinBox:hover { background: palette(button); }
-        QSpinBox:focus { background: palette(base); border-color: palette(link); }
+        QSpinBox { color: palette(text); background: transparent; border: none; padding: 1px;
+                   font-size: 13px; font-weight: 600; }
     )"));
 
     m_width->setObjectName(QStringLiteral("selectionWidth"));

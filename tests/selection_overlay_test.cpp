@@ -141,6 +141,8 @@ private slots:
     void appliesOfflineRedactionToExtractionAndPng();
     void escapeExitsWhileTyping();
     void movesResizesAndRestylesAnAnnotation();
+    void restylesNewAnnotationsWithoutReselecting_data();
+    void restylesNewAnnotationsWithoutReselecting();
     void distinguishesAnnotationHandles_data();
     void distinguishesAnnotationHandles();
     void annotationStrokeStepperIsReadableAndClickable();
@@ -1053,6 +1055,65 @@ void SelectionOverlayTest::movesResizesAndRestylesAnAnnotation()
     QCOMPARE(crop.pixelColor(208, 161), QColor("#79e5ad"));
 }
 
+
+void SelectionOverlayTest::restylesNewAnnotationsWithoutReselecting_data()
+{
+    QTest::addColumn<QString>("tool");
+    QTest::newRow("rectangle") << QStringLiteral("rectangleAnnotation");
+    QTest::newRow("ellipse") << QStringLiteral("ellipseAnnotation");
+    QTest::newRow("line") << QStringLiteral("lineAnnotation");
+    QTest::newRow("arrow") << QStringLiteral("arrowAnnotation");
+    QTest::newRow("text") << QStringLiteral("textAnnotation");
+}
+
+void SelectionOverlayTest::restylesNewAnnotationsWithoutReselecting()
+{
+    QFETCH(QString, tool);
+    QImage desktop(640, 400, QImage::Format_RGB32);
+    desktop.fill(Qt::black);
+    SelectionOverlay overlay(QGuiApplication::primaryScreen(), desktop);
+    overlay.resize(desktop.size());
+    overlay.show();
+    dragSelection(overlay, QPoint(80, 55), QPoint(510, 300));
+
+    auto *draw = overlay.findChild<QPushButton *>(tool);
+    auto *green = overlay.findChild<QPushButton *>(QStringLiteral("annotationGreen"));
+    auto *confirm = overlay.findChild<QPushButton *>(QStringLiteral("confirmSelection"));
+    QVERIFY(draw && green && confirm);
+    QTest::mouseClick(draw, Qt::LeftButton);
+    const QPoint start(160, 125);
+    const QPoint end(300, 183);
+    if (tool == QStringLiteral("textAnnotation")) {
+        QTest::mouseClick(&overlay, Qt::LeftButton, {}, start);
+        auto *editor = overlay.findChild<QLineEdit *>(QStringLiteral("annotationText"));
+        QVERIFY(editor && editor->isVisible());
+        QTest::keyClicks(editor, "Note");
+        QTest::keyClick(editor, Qt::Key_Return);
+    } else if (tool == QStringLiteral("arrowAnnotation")) {
+        QTest::mouseClick(&overlay, Qt::LeftButton, {}, start);
+        QTest::mouseClick(&overlay, Qt::LeftButton, {}, end);
+    } else {
+        dragSelection(overlay, start, end);
+    }
+
+    QVERIFY(green->isVisible());
+    QTest::mouseClick(green, Qt::LeftButton);
+    QSignalSpy captured(&overlay, &SelectionOverlay::captured);
+    QTest::mouseClick(confirm, Qt::LeftButton);
+    QCOMPARE(captured.size(), 1);
+    const QImage crop = captured.first().first().value<QImage>();
+    int greenPixels = 0;
+    for (int y = 0; y < crop.height(); ++y) {
+        for (int x = 0; x < crop.width(); ++x) {
+            const QColor pixel = crop.pixelColor(x, y);
+            if (pixel.green() > pixel.blue() + 20 && pixel.green() > pixel.red() + 40) {
+                ++greenPixels;
+            }
+        }
+    }
+    QVERIFY(greenPixels > 20);
+}
+
 void SelectionOverlayTest::distinguishesAnnotationHandles_data()
 {
     QTest::addColumn<QString>("toolName");
@@ -1125,7 +1186,8 @@ void SelectionOverlayTest::annotationStrokeStepperIsReadableAndClickable()
                 lightest = qMax(lightest, lightness);
             }
         }
-        QVERIFY(darkest < 90 && lightest > 200);
+        QVERIFY2(darkest < 90 && lightest > 200,
+                 qPrintable(QStringLiteral("lightness range: %1–%2").arg(darkest).arg(lightest)));
     }
 
     const int value = stroke->value();

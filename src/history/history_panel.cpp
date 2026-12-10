@@ -1,4 +1,5 @@
 #include "history_panel.h"
+#include "ui/rounded_surface.h"
 #include "history_group_tabs.h"
 #include "history_group_name.h"
 #include "history_list.h"
@@ -74,7 +75,7 @@ public:
         layout->addWidget(heading);
         const QString selection = HistoryPanel::tr("按住 Alt 点击，或拖动框选多张。");
         const QString names = HistoryPanel::tr("双击截图名称、右键选择「重命名」，或按 F2 改名。");
-        const QString entries = HistoryPanel::tr("拖动一张截图的左侧手柄可以排序。拖到分组标签可移动单张或已选中的多张截图。");
+        const QString entries = HistoryPanel::tr("拖动左侧手柄可以排序。拖到分组标签可移动截图，拖到桌面或文件夹可保存 PNG 副本。");
         const QString groups = HistoryPanel::tr("拖动分组标签可以排序，双击名称可重命名，点击标签右侧的叉可删除分组。");
         for (const auto &text : {selection, names, entries, groups}) {
             auto *label = new QLabel(text, surface);
@@ -162,8 +163,7 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        QPainterPath outline;
-        outline.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+        const auto outline = UiSurface::outline(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9);
         painter.fillPath(outline, palette().base());
         const QRect tab = m_tabs.pageConnectorRect();
         if (!tab.isEmpty()) {

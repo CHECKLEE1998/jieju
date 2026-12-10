@@ -1,4 +1,5 @@
 #include "image_preview.h"
+#include "rounded_surface.h"
 
 #include <QEvent>
 #include <QMouseEvent>
@@ -57,8 +58,7 @@ void ImagePreview::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
 
-    QPainterPath canvas;
-    canvas.addRoundedRect(QRectF(rect()), 11, 11);
+    const auto canvas = UiSurface::outline(rect(), 11);
     painter.setClipPath(canvas);
 
     QLinearGradient background(rect().topLeft(), rect().bottomRight());

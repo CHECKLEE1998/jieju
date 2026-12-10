@@ -72,7 +72,6 @@ private:
     QShortcut *m_captureShortcut;
     QString m_notesVersion;
     QString m_notesBody;
-    bool m_acrylic;
     bool m_capturing = false;
     bool m_quitting = false;
 };
