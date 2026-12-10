@@ -1,4 +1,5 @@
 #include "shortcut_dialog.h"
+#include "ui/rounded_surface.h"
 #include "capture/capture_toolbar_settings.h"
 #include "global_capture_shortcut.h"
 #include "launch_on_startup.h"
@@ -95,6 +96,28 @@ private:
     QString m_fullText;
 };
 
+
+class UpdateProgressBar final : public QProgressBar
+{
+public:
+    using QProgressBar::QProgressBar;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        UiSurface::draw(painter, rect(), 5, palette().base());
+        const int range = maximum() - minimum();
+        if (range > 0 && value() > minimum()) {
+            QRectF fill = rect();
+            fill.setWidth(fill.width() * (value() - minimum()) / range);
+            UiSurface::draw(painter, fill, 5, palette().highlight());
+        }
+        painter.setPen(palette().windowText().color());
+        painter.drawText(rect(), alignment(), text());
+    }
+};
+
 class SettingsHint final : public QLabel
 {
 public:
@@ -107,53 +130,10 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setBrush(palette().color(QPalette::ToolTipBase));
         painter.setPen(palette().color(QPalette::Mid));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9);
+        painter.drawPath(UiSurface::outline(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9));
         painter.end();
         QLabel::paintEvent(event);
     }
-};
-
-class SettingsTabButton final : public QPushButton
-{
-public:
-    using QPushButton::QPushButton;
-
-protected:
-    void focusInEvent(QFocusEvent *event) override
-    {
-        const auto reason = event->reason();
-        if (reason != Qt::ActiveWindowFocusReason) {
-            m_keyboardFocus = reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason
-                || reason == Qt::ShortcutFocusReason;
-        }
-        QPushButton::focusInEvent(event);
-    }
-
-    void mousePressEvent(QMouseEvent *event) override
-    {
-        m_keyboardFocus = false;
-        QPushButton::mousePressEvent(event);
-    }
-
-    void keyPressEvent(QKeyEvent *event) override
-    {
-        if (!m_keyboardFocus) {
-            m_keyboardFocus = true;
-            update();
-        }
-        QPushButton::keyPressEvent(event);
-    }
-
-    void initStyleOption(QStyleOptionButton *option) const override
-    {
-        QPushButton::initStyleOption(option);
-        if (!m_keyboardFocus) {
-            option->state &= ~QStyle::State_HasFocus;
-        }
-    }
-
-private:
-    bool m_keyboardFocus = false;
 };
 
 class SettingsSidebar final : public QWidget
@@ -179,7 +159,7 @@ public:
 
     QPushButton *addTab(const QString &title, const QString &name, ToolGlyph glyph)
     {
-        auto *button = new SettingsTabButton(this);
+        auto *button = new QPushButton(this);
         button->setObjectName(name);
         button->setProperty("settingsTab", true);
         button->setFixedSize(tabWidth, tabHeight);
@@ -462,15 +442,15 @@ protected:
         const qreal opacity = isEnabled() ? 1.0 : 0.55;
         painter.setOpacity(opacity);
         painter.setBrush(colors.color(QPalette::Mid));
-        painter.drawRoundedRect(track, radius, radius);
+        painter.drawPath(UiSurface::outline(track, radius));
         painter.setOpacity(opacity * m_position);
         painter.setBrush(accent.lightness() > 150 ? accent.darker(150) : accent);
-        painter.drawRoundedRect(track, radius, radius);
+        painter.drawPath(UiSurface::outline(track, radius));
         painter.setOpacity(opacity);
         if (underMouse() || hasFocus()) {
             painter.setPen(QPen(accent, 1.5));
             painter.setBrush(Qt::NoBrush);
-            painter.drawRoundedRect(track.adjusted(-1, -1, 1, 1), radius + 1, radius + 1);
+            painter.drawPath(UiSurface::outline(track.adjusted(-1, -1, 1, 1), radius + 1));
         }
         const qreal thumbX = track.left() + radius + m_position * (track.width() - 2 * radius);
         painter.setPen(Qt::NoPen);
@@ -541,7 +521,7 @@ private:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
         painter.setBrush(appAccentColor(m_accent, theme));
-        painter.drawRoundedRect(QRectF(0.5, 0.5, swatchSize - 1, swatchSize - 1), 4, 4);
+        painter.drawPath(UiSurface::outline(QRectF(0.5, 0.5, swatchSize - 1, swatchSize - 1), 4));
         if (isChecked()) {
             const QColor ink = theme == AppTheme::Dark ? QColor("#25262b") : QColor(Qt::white);
             painter.setPen(QPen(ink, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -677,7 +657,7 @@ ShortcutDialog::ShortcutDialog(const QKeySequence &shortcut, AppUpdater &updater
     constexpr int preferredHeight = 400;
     const int workHeight = screen()->availableGeometry().height();
     resize(width(), qMax(minimumHeight(), qMin(preferredHeight, workHeight - 24)));
-    m_acrylic = enableWindowBackdrop(*this);
+    enableWindowBackdrop(*this);
     applyCustomWindowFrame(*this, false);
     m_editor->setFocus(Qt::OtherFocusReason);
 }
@@ -977,7 +957,7 @@ QWidget *ShortcutDialog::createCaptureToolbarPage()
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidgetResizable(true);
     scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
-    scroll->verticalScrollBar()->setStyleSheet(QString::fromUtf8(compactScrollBarStyle));
+    scroll->setVerticalScrollBar(new CompactScrollBar(scroll));
     layout->addWidget(scroll, 1);
 
     auto *rows = new QWidget;
@@ -1065,7 +1045,7 @@ QWidget *ShortcutDialog::createAboutPage(AppUpdater &updater)
     updateMessage->setObjectName(QStringLiteral("settingsHint"));
     updateMessage->setWordWrap(true);
     updateMessage->setMinimumHeight(2 * updateMessage->fontMetrics().lineSpacing() + 4);
-    auto *updateProgress = new QProgressBar(page);
+    auto *updateProgress = new UpdateProgressBar(page);
     updateProgress->setObjectName(QStringLiteral("updateProgress"));
     updateProgress->setAccessibleName(tr("更新下载进度"));
     updateProgress->setAlignment(Qt::AlignCenter);
@@ -1142,5 +1122,5 @@ bool ShortcutDialog::nativeEvent(const QByteArray &eventType, void *message, qin
 
 void ShortcutDialog::paintEvent(QPaintEvent *)
 {
-    paintWindowBackdrop(*this, m_acrylic);
+    paintWindowBackdrop(*this);
 }

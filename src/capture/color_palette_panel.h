@@ -4,7 +4,7 @@
 
 #include <QAbstractListModel>
 #include <QColor>
-#include <QFrame>
+#include "ui/rounded_surface.h"
 #include <QImage>
 #include <QList>
 
@@ -34,7 +34,7 @@ private:
     bool m_picking = false;
 };
 
-class ColorPalettePanel final : public QFrame
+class ColorPalettePanel final : public UiSurface::Panel
 {
     Q_OBJECT
 

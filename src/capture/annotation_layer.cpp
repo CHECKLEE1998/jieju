@@ -47,6 +47,7 @@ void AnnotationLayer::finish(const QPointF &position)
         : qAbs(span.dx()) >= 2 && qAbs(span.dy()) >= 2;
     if (valid) {
         m_marks.append(*m_draft);
+        m_selected = m_marks.size() - 1;
     }
     m_draft.reset();
 }
@@ -60,6 +61,7 @@ void AnnotationLayer::addText(const QPointF &position, const QString &text, cons
 {
     if (!text.trimmed().isEmpty()) {
         m_marks.append({AnnotationTool::Text, position, position, text, style});
+        m_selected = m_marks.size() - 1;
     }
 }
 

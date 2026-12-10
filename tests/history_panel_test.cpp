@@ -5,6 +5,7 @@
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QDrag>
+#include <QUrl>
 #include <QElapsedTimer>
 #include <QEnterEvent>
 #include <QFocusEvent>
@@ -608,6 +609,9 @@ void HistoryPanelTest::gripMovementStartsDragWithoutSelecting()
     movePointer(viewport, end, Qt::LeftButton);
     const auto *drag = view->findChild<QDrag *>();
     QVERIFY(drag && drag->mimeData()->formats().contains(QStringLiteral("application/x-jieju-history-entry")));
+
+    QCOMPARE(drag->mimeData()->urls(), QList<QUrl>{QUrl::fromLocalFile(history.file(first).absoluteFilePath())});
+    QCOMPARE(drag->supportedActions(), Qt::DropActions(Qt::CopyAction));
     const int visibleWidth = view->visualRect(first).intersected(viewport->rect()).width();
     QVERIFY(drag->pixmap().deviceIndependentSize().width() >= visibleWidth - 1);
     QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
@@ -892,6 +896,10 @@ void HistoryPanelTest::draggingSelectedGripIncludesAllSelectedRows()
     const auto *drag = view->findChild<QDrag *>();
     QVERIFY(drag && !drag->pixmap().isNull());
     QCOMPARE(drag->mimeData()->data("application/x-jieju-history-entry"), QByteArray("2"));
+
+    const QList<QUrl> exported{QUrl::fromLocalFile(firstFile.absoluteFilePath()),
+                               QUrl::fromLocalFile(thirdFile.absoluteFilePath())};
+    QCOMPARE(drag->mimeData()->urls(), exported);
     QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
 
     QVERIFY(drop.delivered);

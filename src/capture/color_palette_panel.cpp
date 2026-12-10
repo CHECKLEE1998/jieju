@@ -1,4 +1,5 @@
 #include "color_palette_panel.h"
+#include "ui/scroll_bar_style.h"
 
 #include "ui/motion.h"
 
@@ -66,7 +67,7 @@ public:
         painter->setRenderHint(QPainter::Antialiasing);
         painter->setBrush(index.data(Qt::DecorationRole).value<QColor>());
         painter->setPen(option.palette.color(QPalette::Mid));
-        painter->drawRoundedRect(swatch, 4, 4);
+        painter->drawPath(UiSurface::outline(swatch, 4));
 
         painter->setPen(option.palette.color(QPalette::WindowText));
         painter->drawText(option.rect.adjusted(28, 0, -1, 0),
@@ -148,12 +149,11 @@ QImage ColorPaletteModel::renderCard() const
     const QRectF shadow = frame.translated(0, 8);
     for (int spread = 14; spread >= 0; --spread) {
         painter.setBrush(QColor(20, 20, 20, 4 - spread / 4));
-        painter.drawRoundedRect(shadow.adjusted(-spread, -spread, spread, spread),
-                                radius + spread, radius + spread);
+        painter.drawPath(UiSurface::outline(shadow.adjusted(-spread, -spread, spread, spread),
+                                           radius + spread));
     }
 
-    QPainterPath outline;
-    outline.addRoundedRect(frame, radius, radius);
+    const auto outline = UiSurface::outline(frame, radius);
     painter.fillPath(outline, Qt::white);
     painter.setClipPath(outline);
     painter.setPen(QColor(36, 37, 41));
@@ -179,7 +179,7 @@ QImage ColorPaletteModel::renderCard() const
 }
 
 ColorPalettePanel::ColorPalettePanel(ColorPaletteModel &model, QWidget *parent)
-    : QFrame(parent),
+    : UiSurface::Panel(parent, 10),
       m_magnifier(new ColorMagnifier(this, 50)),
       m_value(new QLabel(this)),
       m_samples(new QListView(this)),
@@ -189,16 +189,11 @@ ColorPalettePanel::ColorPalettePanel(ColorPaletteModel &model, QWidget *parent)
     setAccessibleName(tr("配色色卡"));
     setCursor(Qt::ArrowCursor);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#colorPalettePanel {
-            background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 10px;
-        }
         QListView#paletteSamples { background: transparent; border: none; font-size: 11px; }
         QLabel#paletteLiveValue { color: palette(window-text); font-size: 11px; font-weight: 600; }
-        QScrollBar:vertical { background: transparent; width: 4px; margin: 0; }
-        QScrollBar::handle:vertical { background: palette(mid); border-radius: 2px; min-height: 18px; }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
     )"));
+
+    m_samples->setVerticalScrollBar(new CompactScrollBar(m_samples, 4, 0, 18));
 
     auto *live = new QWidget(this);
     auto *liveLayout = new QVBoxLayout(live);

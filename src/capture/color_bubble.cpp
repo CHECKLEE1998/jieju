@@ -73,8 +73,7 @@ void ColorMagnifier::paintEvent(QPaintEvent *)
     }
 
     QPainter painter(this);
-    QPainterPath clip;
-    clip.addRoundedRect(QRectF(rect()), 6, 6);
+    const auto clip = UiSurface::outline(rect(), 6);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setClipPath(clip);
     painter.fillRect(rect(), QColor("#16171a"));
@@ -109,7 +108,7 @@ QString colorValue(const QColor &color, ColorFormat format)
 }
 
 ColorBubble::ColorBubble(QWidget *parent)
-    : QFrame(parent),
+    : UiSurface::Panel(parent, 10),
       m_magnifier(new ColorMagnifier(this)),
       m_swatch(new QLabel(this)),
       m_value(new QLabel(this)),
@@ -120,7 +119,6 @@ ColorBubble::ColorBubble(QWidget *parent)
     setAccessibleName(tr("指针下的颜色"));
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#colorBubble { background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 10px; }
         QLabel#colorValue { color: palette(window-text); font-size: 14px; font-weight: 600; }
         QLabel#colorCoordinates { font-size: 12px; }
         QLabel#colorHint { font-size: 12px; }

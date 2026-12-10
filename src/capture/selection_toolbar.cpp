@@ -23,16 +23,10 @@ constexpr qreal pi = 3.141592653589793;
 }
 
 SelectionToolbar::SelectionToolbar(QWidget *parent)
-    : QFrame(parent), m_grid(new QGridLayout)
+    : UiSurface::Panel(parent, cornerRadius, QPalette::AlternateBase, QPalette::NoRole), m_grid(new QGridLayout)
 {
     setObjectName(QStringLiteral("selectionTools"));
     setCursor(Qt::ArrowCursor);
-    setStyleSheet(QStringLiteral(R"(
-        QFrame#selectionTools { background: palette(alternate-base); border: none; border-radius: 13px; }
-        QPushButton { background: transparent; border: none; border-radius: 10px; }
-        QPushButton:pressed { background: palette(midlight); }
-        QPushButton:focus { border: 1px solid palette(link); }
-    )"));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(padding, padding, padding, padding);
     layout->setSpacing(5);
@@ -214,7 +208,7 @@ QRectF SelectionToolbar::highlightBounds() const
 
 void SelectionToolbar::paintEvent(QPaintEvent *event)
 {
-    QFrame::paintEvent(event);
+    UiSurface::Panel::paintEvent(event);
     QPainter painter(this);
     paintSeparator(painter);
     if (m_to.isEmpty()) {
@@ -237,7 +231,7 @@ void SelectionToolbar::paintEvent(QPaintEvent *event)
     highlight.setAlpha(48);
     painter.setBrush(highlight);
     painter.setPen(Qt::NoPen);
-    painter.drawRoundedRect(bounds, 10 + 6 * wave, 10 + 6 * wave);
+    painter.drawPath(UiSurface::outline(bounds, 10 + 6 * wave));
 }
 
 void SelectionToolbar::paintSeparator(QPainter &painter) const

@@ -1,4 +1,5 @@
 #include "scroll_capture.h"
+#include "ui/rounded_surface.h"
 
 #include <QDialog>
 #include <QGuiApplication>
@@ -48,7 +49,7 @@ private:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(palette().color(QPalette::Mid));
         painter.setBrush(palette().alternateBase());
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+        painter.drawPath(UiSurface::outline(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12));
     }
 };
 
@@ -205,16 +206,6 @@ void ScrollCapture::showPreview(QScreen *screen, const QRect &geometry)
     auto panel = std::make_unique<ScrollPreview>();
     panel->setObjectName(QStringLiteral("scrollCapturePreview"));
     panel->setWindowTitle(tr("长截图"));
-    panel->setStyleSheet(QStringLiteral(R"(
-        QLabel#scrollCaptureImage { background: palette(base); border: 1px solid palette(mid); border-radius: 6px; }
-        QPushButton#scrollCaptureCancel { color: palette(button-text); background: palette(button); border-color: palette(mid); }
-        QPushButton#scrollCaptureCancel:hover { background: palette(midlight); }
-        QPushButton#scrollCaptureCancel:pressed { background: palette(highlight); }
-        QPushButton#scrollCaptureCancel:focus { border-color: palette(link); }
-        QPushButton#scrollCaptureConfirm:enabled { background: palette(highlight); border-color: palette(link); }
-        QPushButton#scrollCaptureConfirm:hover { background: palette(midlight); }
-        QPushButton#scrollCaptureConfirm:focus { border-color: palette(link); }
-    )"));
 
     auto *layout = new QVBoxLayout(panel.get());
     layout->setContentsMargins(10, 8, 10, 8);
@@ -229,7 +220,7 @@ void ScrollCapture::showPreview(QScreen *screen, const QRect &geometry)
     header->addWidget(m_dimensions);
     layout->addLayout(header);
 
-    m_image = new QLabel(panel.get());
+    m_image = new UiSurface::Label(panel.get(), 6, QPalette::Base);
     m_image->setObjectName(QStringLiteral("scrollCaptureImage"));
     m_image->setAccessibleName(tr("长截图预览"));
     m_image->setAlignment(Qt::AlignCenter);

@@ -1,4 +1,5 @@
 #include "pinned_image.h"
+#include "ui/rounded_surface.h"
 #include "capture/text_recognition_panel.h"
 #include "ui/motion.h"
 #include "ui/tool_icons.h"
@@ -23,13 +24,33 @@ namespace {
 constexpr int glowMargin = 12;
 const QSize glowPadding(2 * glowMargin, 2 * glowMargin);
 
-constexpr auto contextMenuStyle = R"(
-    QMenu { color: palette(window-text); background: palette(alternate-base); border: 1px solid palette(mid);
-        border-radius: 12px; padding: 5px; font-size: 14px; }
-    QMenu::item { min-width: 144px; min-height: 24px; margin: 1px 0;
-        border-radius: 7px; padding: 7px 14px; }
-    QMenu::item:selected { color: palette(highlighted-text); background: palette(highlight); }
-)";
+class PinMenu final : public QMenu
+{
+public:
+    explicit PinMenu(QWidget *parent) : QMenu(parent)
+    {
+        setAttribute(Qt::WA_TranslucentBackground);
+        setStyleSheet(QStringLiteral(R"(
+            QMenu { color: palette(window-text); background: transparent; border: none; padding: 6px; font-size: 14px; }
+            QMenu::item { min-width: 144px; min-height: 24px; margin: 1px 0; padding: 7px 14px; }
+            QMenu::item:selected { color: palette(highlighted-text); background: transparent; }
+        )"));
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        {
+            QPainter painter(this);
+            UiSurface::draw(painter, rect(), 12, palette().alternateBase(), QPen(palette().mid(), 1));
+            if (auto *action = activeAction()) {
+                UiSurface::draw(painter, actionGeometry(action).adjusted(1, 0, -1, 0), 7,
+                                palette().highlight());
+            }
+        }
+        QMenu::paintEvent(event);
+    }
+};
 
 QRect fitOnScreen(const QRect &placement, const QScreen *screen)
 {
@@ -80,8 +101,8 @@ QRect recognitionGeometry(const QRect &pin, const QScreen *screen)
 PinnedImage::PinnedImage(QImage image, const QRect &placement)
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       m_image(std::move(image)),
-      m_contextMenu(new QMenu(this)),
-      m_closeButton(new QPushButton(toolIcon(ToolGlyph::Cancel, QColor("#f7f7fa")), QString(), this))
+      m_contextMenu(new PinMenu(this)),
+      m_closeButton(new UiSurface::Button(this, UiSurface::Button::Surface::PinClose, 8))
 {
     setWindowTitle(tr("桌面贴图"));
     setAccessibleName(windowTitle());
@@ -93,24 +114,17 @@ PinnedImage::PinnedImage(QImage image, const QRect &placement)
     setCursor(Qt::OpenHandCursor);
     setFocusPolicy(Qt::StrongFocus);
     m_closeButton->setObjectName(QStringLiteral("pinClose"));
+    m_closeButton->setIcon(toolIcon(ToolGlyph::Cancel, QColor("#f7f7fa")));
     m_closeButton->setAccessibleName(tr("关闭贴图"));
     m_closeButton->setToolTip(m_closeButton->accessibleName());
-    m_closeButton->setFixedSize(32, 32);
-    m_closeButton->setIconSize(QSize(toolIconSize, toolIconSize));
+    m_closeButton->setFixedSize(28, 28);
+    m_closeButton->setIconSize(QSize(18, 18));
     m_closeButton->setCursor(Qt::PointingHandCursor);
     m_closeButton->setFocusPolicy(Qt::NoFocus);
-    m_closeButton->setStyleSheet(QStringLiteral(R"(
-        QPushButton#pinClose { background: rgba(24, 25, 30, 218); border: 1px solid rgba(239, 243, 250, 110);
-                               border-radius: 9px; padding: 0; }
-        QPushButton#pinClose:hover { background: #E81123; border-color: #E81123; }
-        QPushButton#pinClose:pressed { background: #c50f1f; }
-    )"));
     m_closeButton->hide();
     connect(m_closeButton, &QPushButton::clicked, this, &QWidget::close);
     setGeometry(fitOnScreen(placement, QGuiApplication::screenAt(placement.topLeft())));
     m_contextMenu->setWindowFlags(Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
-    m_contextMenu->setAttribute(Qt::WA_TranslucentBackground);
-    m_contextMenu->setStyleSheet(QString::fromUtf8(contextMenuStyle));
     m_contextMenu->addAction(tr("提取文字"), this, &PinnedImage::showRecognition);
     m_contextMenu->addAction(tr("关闭贴图"), this, &QWidget::close);
     new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] { close(); });
@@ -195,7 +209,7 @@ void PinnedImage::paintEvent(QPaintEvent *)
         const qreal intensity = 1.0 - qreal(radius) / glowMargin;
         glow.setAlpha(qRound(1 + opacity * intensity * intensity));
         painter.setPen(QPen(glow, 2));
-        painter.drawRoundedRect(image.adjusted(-radius, -radius, radius, radius), radius, radius);
+        painter.drawPath(UiSurface::outline(image.adjusted(-radius, -radius, radius, radius), radius));
     }
 
     painter.setRenderHint(QPainter::SmoothPixmapTransform);

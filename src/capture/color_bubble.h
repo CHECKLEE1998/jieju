@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QFrame>
+#include "ui/rounded_surface.h"
 #include <QImage>
 #include <QList>
 
@@ -22,7 +22,7 @@ enum class ColorFormat { Hex, Rgb, Hsl };
 
 QString colorValue(const QColor &color, ColorFormat format);
 
-class ColorBubble final : public QFrame
+class ColorBubble final : public UiSurface::Panel
 {
 public:
     explicit ColorBubble(QWidget *parent);

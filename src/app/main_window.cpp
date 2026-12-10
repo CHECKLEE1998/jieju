@@ -86,7 +86,7 @@ MainWindow::MainWindow()
     });
     setWindowTitle(tr("截居"));
     setMinimumWidth(450);
-    m_acrylic = enableWindowBackdrop(*this);
+    enableWindowBackdrop(*this);
     applyCustomWindowFrame(*this);
 
     auto *layout = new QVBoxLayout(this);
@@ -328,7 +328,7 @@ void MainWindow::showEvent(QShowEvent *event)
 
 void MainWindow::paintEvent(QPaintEvent *)
 {
-    paintWindowBackdrop(*this, m_acrylic);
+    paintWindowBackdrop(*this);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)

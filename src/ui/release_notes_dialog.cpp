@@ -1,6 +1,8 @@
 #include "release_notes_dialog.h"
 #include "app_theme.h"
 #include "window_chrome.h"
+#include "rounded_inputs.h"
+#include "scroll_bar_style.h"
 
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
@@ -34,7 +36,8 @@ ReleaseNotesDialog::ReleaseNotesDialog(const QString &version, const QString &no
     versionLabel->setObjectName(QStringLiteral("settingsHint"));
     layout->addWidget(versionLabel);
 
-    auto *body = new QPlainTextEdit(this);
+    auto *body = new UiSurface::TextArea(this, 9, 8);
+    body->setVerticalScrollBar(new CompactScrollBar(body, 10, 3, 22));
     body->setObjectName(QStringLiteral("releaseNotesBody"));
     body->setAccessibleName(tr("版本更新说明"));
     body->setReadOnly(true);
@@ -50,13 +53,13 @@ ReleaseNotesDialog::ReleaseNotesDialog(const QString &version, const QString &no
     connect(actions, &QDialogButtonBox::accepted, this, &QDialog::accept);
 
     resize(480, 340);
-    m_acrylic = enableWindowBackdrop(*this);
+    enableWindowBackdrop(*this);
     applyCustomWindowFrame(*this, false);
 }
 
 void ReleaseNotesDialog::paintEvent(QPaintEvent *)
 {
-    paintWindowBackdrop(*this, m_acrylic);
+    paintWindowBackdrop(*this);
 }
 
 bool ReleaseNotesDialog::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)

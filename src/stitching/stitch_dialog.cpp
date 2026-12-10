@@ -1,4 +1,5 @@
 #include "stitch_dialog.h"
+#include "ui/rounded_surface.h"
 #include "ui/app_theme.h"
 #include "ui/resize_handles.h"
 #include "ui/window_chrome.h"
@@ -146,8 +147,7 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        QPainterPath panel;
-        panel.addRoundedRect(QRectF(rect()), 11, 11);
+        const auto panel = UiSurface::outline(rect(), 11);
         painter.fillPath(panel, palette().base());
         if (m_items.isEmpty()) {
             return;
@@ -544,7 +544,7 @@ StitchDialog::StitchDialog(const QList<QImage> &images, QWidget *parent)
     }
     installEventFilter(m_preview);
     refreshSummary();
-    m_acrylic = enableWindowBackdrop(*this);
+    enableWindowBackdrop(*this);
     applyCustomWindowFrame(*this);
 }
 
@@ -561,7 +561,7 @@ bool StitchDialog::nativeEvent(const QByteArray &eventType, void *message, qintp
 
 void StitchDialog::paintEvent(QPaintEvent *)
 {
-    paintWindowBackdrop(*this, m_acrylic);
+    paintWindowBackdrop(*this);
 }
 
 void StitchDialog::done(int result)

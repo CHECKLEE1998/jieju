@@ -1,4 +1,5 @@
 #include "text_recognition_panel.h"
+#include "ui/rounded_inputs.h"
 #include "ui/tool_icons.h"
 
 #include <QApplication>
@@ -62,24 +63,21 @@ private:
 }
 
 TextRecognitionPanel::TextRecognitionPanel(QWidget *parent)
-    : QFrame(parent),
+    : UiSurface::Panel(parent, 12),
       m_notice(new QWidget(this)),
       m_dots(new RecognitionDots(m_notice)),
       m_status(new QLabel(m_notice)),
-      m_result(new QPlainTextEdit(this)),
-      m_copy(new QPushButton(tr("复制文字"), this)),
-      m_close(new QPushButton(this))
+      m_result(new UiSurface::TextArea(this, 7, 6)),
+      m_copy(new UiSurface::Button(this, UiSurface::Button::Surface::Hover, 6)),
+      m_close(new UiSurface::Button(this, UiSurface::Button::Surface::Hover, 6))
 {
     setObjectName(QStringLiteral("recognitionPanel"));
+    m_copy->setText(tr("复制文字"));
     setThemedToolIcon(*m_close, ToolGlyph::Cancel);
     setCursor(Qt::ArrowCursor);
     setStyleSheet(QStringLiteral(R"(
-        QFrame#recognitionPanel { background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 12px; }
         QLabel { color: palette(window-text); }
-        QPlainTextEdit { background: palette(base); border: 1px solid palette(mid); border-radius: 6px; padding: 6px; }
-        QPlainTextEdit:focus { border-color: palette(link); }
-        QPushButton { color: palette(window-text); background: transparent; border: none; border-radius: 6px; padding: 6px; }
-        QPushButton:hover, QPushButton:focus { background: palette(midlight); }
+        QPushButton { color: palette(window-text); border: none; padding: 6px; }
     )"));
     auto *layout = new QVBoxLayout(this);
     auto *header = new QHBoxLayout;

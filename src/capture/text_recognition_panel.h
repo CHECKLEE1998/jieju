@@ -2,14 +2,14 @@
 
 #include "offline_ocr.h"
 
-#include <QFrame>
+#include "ui/rounded_surface.h"
 
 class QImage;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
 
-class TextRecognitionPanel final : public QFrame
+class TextRecognitionPanel final : public UiSurface::Panel
 {
     Q_OBJECT
 

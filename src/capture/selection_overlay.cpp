@@ -1,4 +1,5 @@
 #include "selection_overlay.h"
+#include "ui/rounded_inputs.h"
 #include "annotation_options.h"
 #include "capture_region.h"
 #include "color_palette_panel.h"
@@ -69,7 +70,8 @@ Tool annotationCaptureTool(AnnotationTool tool)
 QPushButton *selectionButton(SelectionToolbar *toolbar, Tool tool, const QColor &color, bool visible)
 {
     const auto &entry = CaptureToolbarSettings::item(tool);
-    auto *button = new QPushButton(toolIcon(entry.glyph, color), QString(), toolbar);
+    auto *button = new UiSurface::Button(toolbar, UiSurface::Button::Surface::Tool, 10);
+    button->setIcon(toolIcon(entry.glyph, color));
     button->setObjectName(QLatin1String(entry.id));
     button->setAccessibleName(entry.label());
     button->setToolTip(entry.toolTip());
@@ -84,14 +86,14 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     : QWidget(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
       m_desktop(std::move(desktop)),
       m_toolbar(new SelectionToolbar(this)),
-      m_toolHint(new QLabel(this)),
+      m_toolHint(new UiSurface::Label(this, 9)),
       m_sizeEditor(new SelectionSizeEditor(this)),
       m_colorBubble(new ColorBubble(this)),
       m_colorPalette(colorPalette ? std::move(colorPalette) : std::make_shared<ColorPaletteModel>()),
       m_colorPalettePanel(new ColorPalettePanel(*m_colorPalette, this)),
       m_annotationButtons(new QButtonGroup(this)),
       m_options(new AnnotationOptions(m_toolbar)),
-      m_textEditor(new QLineEdit(this)),
+      m_textEditor(new UiSurface::TextField(this)),
       m_recognition(new TextRecognitionPanel(this)),
       m_annotations(font()),
       m_windowTargets(std::move(windowTargets))
@@ -107,8 +109,7 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     m_toolHint->setAlignment(Qt::AlignCenter);
     m_toolHint->setTextFormat(Qt::PlainText);
     m_toolHint->setStyleSheet(QStringLiteral(R"(
-        QLabel#selectionToolHint { color: palette(window-text); background: palette(alternate-base);
-            border: 1px solid palette(mid); border-radius: 9px; padding: 4px 9px; }
+        QLabel#selectionToolHint { color: palette(window-text); padding: 5px 10px; }
     )"));
     m_toolHint->hide();
     connect(m_toolbar, &SelectionToolbar::hoverHighlightChanged, this, &SelectionOverlay::updateToolHint);
@@ -160,10 +161,6 @@ SelectionOverlay::SelectionOverlay(QScreen *screen, QImage desktop, QList<QRectF
     m_textEditor->setObjectName(QStringLiteral("annotationText"));
     m_textEditor->setPlaceholderText(tr("输入文字，按 Enter 添加"));
     m_textEditor->setAccessibleName(tr("截图标注文字"));
-    m_textEditor->setStyleSheet(QStringLiteral(R"(
-        QLineEdit { color: palette(text); background: palette(base); border: 1px solid palette(link);
-                    border-radius: 5px; padding: 3px 6px; }
-    )"));
     m_textEditor->hide();
     connect(m_textEditor, &QLineEdit::returnPressed, this, &SelectionOverlay::commitText);
     connect(m_sizeEditor, &SelectionSizeEditor::resizeRequested, this, &SelectionOverlay::resizeSelection);
@@ -438,9 +435,7 @@ void SelectionOverlay::paintEvent(QPaintEvent *)
 
     if (m_toolbar->isVisible()) {
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        QPainterPath frosted;
-        frosted.addRoundedRect(QRectF(m_toolbar->geometry()), SelectionToolbar::cornerRadius,
-                               SelectionToolbar::cornerRadius);
+        const auto frosted = UiSurface::outline(m_toolbar->geometry(), SelectionToolbar::cornerRadius);
         painter.setClipPath(frosted);
         painter.drawImage(QRectF(m_toolbar->geometry()), m_toolbarBackdrop);
     }
@@ -557,7 +552,7 @@ void SelectionOverlay::drawHint(QPainter &painter, const QRectF &selection) cons
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(palette().color(QPalette::Mid));
     painter.setBrush(palette().alternateBase());
-    painter.drawRoundedRect(hint, 7, 7);
+    painter.drawPath(UiSurface::outline(hint, 7));
     painter.setPen(palette().color(QPalette::WindowText));
     painter.drawText(hint, Qt::AlignCenter, text);
 }
@@ -918,6 +913,7 @@ void SelectionOverlay::updateAnnotationButtons()
 void SelectionOverlay::finishAnnotation(const QMouseEvent *event)
 {
     m_annotations.finish(annotationEnd(event));
+    updateAnnotationOptions();
     updateSelectionCursor();
     updateColorBubble();
     update();
@@ -969,6 +965,8 @@ void SelectionOverlay::commitText()
     m_textEditor->hide();
     m_textEditor->clear();
     setFocus(Qt::OtherFocusReason);
+    updateAnnotationOptions();
+    updateSelectionCursor();
     updateColorBubble();
     update();
 }

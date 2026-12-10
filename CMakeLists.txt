@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Jieju VERSION 1.3.0 LANGUAGES CXX)
+project(Jieju VERSION 1.3.1 LANGUAGES CXX)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()

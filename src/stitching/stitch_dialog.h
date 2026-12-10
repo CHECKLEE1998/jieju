@@ -29,5 +29,4 @@ private:
     QLabel *m_error;
     QPushButton *m_save;
     QImage m_result;
-    bool m_acrylic = false;
 };

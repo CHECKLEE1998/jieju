@@ -1,6 +1,7 @@
 #pragma once
 
 #include "motion.h"
+#include "rounded_surface.h"
 
 #include <QAbstractButton>
 #include <QAbstractSpinBox>
@@ -16,6 +17,8 @@
 class ControlFeedback final : public QWidget
 {
 public:
+    static constexpr auto keyboardFocus = "jiejuKeyboardFocus";
+
     static void updateFor(QWidget &control, QEvent &event)
     {
         const auto type = event.type();
@@ -82,7 +85,7 @@ protected:
             painter.setPen(QPen(tint, 1.25));
             painter.setBrush(Qt::NoBrush);
         }
-        painter.drawRoundedRect(bounds, 7, 7);
+        painter.drawPath(UiSurface::outline(bounds, 7));
     }
 
 private:
@@ -104,7 +107,9 @@ private:
         switch (type) {
         case QEvent::Enter: m_hover = true; break;
         case QEvent::Leave: m_hover = m_press = false; break;
-        case QEvent::FocusIn: m_focus = true; break;
+        case QEvent::FocusIn:
+            m_focus = !m_button || parentWidget()->property(keyboardFocus).toBool();
+            break;
         case QEvent::FocusOut: m_focus = m_press = false; break;
         case QEvent::MouseButtonPress:
         case QEvent::KeyPress: m_press = true; break;

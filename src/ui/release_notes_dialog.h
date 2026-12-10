@@ -14,5 +14,4 @@ protected:
     bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
 
 private:
-    bool m_acrylic;
 };

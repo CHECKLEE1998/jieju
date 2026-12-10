@@ -1,4 +1,5 @@
 #include "history_group_tabs.h"
+#include "ui/rounded_surface.h"
 #include "history_group_name.h"
 #include "history_list.h"
 #include "ui/motion.h"
@@ -181,9 +182,8 @@ int HistoryGroupTabs::addGroupTab(const QString &group, const QString &label)
     setTabData(index, group);
     setAccessibleTabName(index, label);
 
-    auto *button = new QToolButton(this);
+    auto *button = new UiSurface::HistoryAction(this, true);
     button->setObjectName(QStringLiteral("historyGroupRemove"));
-    button->setProperty("historyAction", true);
     button->setProperty("groupKey", group);
     button->setFixedSize(toolIconSize, toolIconSize);
     button->setCursor(Qt::PointingHandCursor);
@@ -801,14 +801,14 @@ void HistoryGroupTabs::paintFloatingTab(QPainter &painter) const
     shape.rotate(-angle);
     shape.translate(-center.x(), -center.y());
     QPainterPath skin;
-    skin.addRoundedRect(head, tabRadius, tabRadius);
+    skin.addPath(UiSurface::outline(head, tabRadius));
     QPainterPath body = shape.map(skin);
 
     if (!m_detached) {
         // 标签还黏在原槽，拉开的前缘变形，文字仍留在前缘的原始尺度内。
         const QRectF home = m_anchorRect.adjusted(1, 1, -2, -1);
         QPainterPath fixed;
-        fixed.addRoundedRect(home, tabRadius, tabRadius);
+        fixed.addPath(UiSurface::outline(home, tabRadius));
         const QPointF a = home.center();
         const QPointF delta = center - a;
         const qreal distance = length(delta);
@@ -893,52 +893,55 @@ void HistoryGroupTabs::completeDrag(bool commit)
     }
 }
 
-void HistoryGroupTabs::paintEvent(QPaintEvent *event)
+void HistoryGroupTabs::paintEvent(QPaintEvent *)
 {
-    if (m_dragVisible) {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setClipRect(visibleStrip());
-        if (m_detached) {
-            QColor tint = palette().link().color();
-            tint.setAlpha(84);
-            painter.setPen(QPen(tint, 1.0));
-            tint.setAlpha(27);
-            painter.setBrush(tint);
-            painter.drawRoundedRect(landingRect().adjusted(2, 1, -3, -2), tabRadius, tabRadius);
-        }
-        const int dragged = groupIndex(m_dragGroup);
-        const auto draw = [this, &painter, dragged](int index) {
-            if (index == dragged || !isTabVisible(index)) {
-                return;
-            }
-            QStyleOptionTab option;
-            initStyleOption(&option, index);
-            const int shift = qRound(slideOffset(index));
-            if (shift != 0) {
-                option.rect.translate(shift, 0);
-                option.position = QStyleOptionTab::Moving;
-            }
-            option.state &= ~(QStyle::State_MouseOver | QStyle::State_Sunken);
-            style()->drawControl(QStyle::CE_TabBarTab, &option, &painter, this);
-        };
-        for (int index = 0; index < count(); ++index) {
-            if (index != currentIndex()) {
-                draw(index);
-            }
-        }
-        if (currentIndex() >= 0) {
-            draw(currentIndex());
-        }
-    } else {
-        QTabBar::paintEvent(event);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setClipRect(visibleStrip());
+    if (m_dragVisible && m_detached) {
+        QColor tint = palette().link().color();
+        tint.setAlpha(84);
+        painter.setPen(QPen(tint, 1.0));
+        tint.setAlpha(27);
+        painter.setBrush(tint);
+        painter.drawPath(UiSurface::outline(landingRect().adjusted(2, 1, -3, -2), tabRadius));
     }
 
+    const int dragged = m_dragVisible ? groupIndex(m_dragGroup) : -1;
+    const auto drawTab = [this, &painter, dragged](int index) {
+        if (index == dragged || !isTabVisible(index)) {
+            return;
+        }
+        QStyleOptionTab option;
+        initStyleOption(&option, index);
+        if (m_dragVisible) {
+            option.rect.translate(qRound(slideOffset(index)), 0);
+            option.state &= ~(QStyle::State_MouseOver | QStyle::State_Sunken);
+        }
+
+        const bool selected = index == currentIndex();
+        const auto bounds = QRectF(option.rect).adjusted(0.5, 0.5, -3.5, 0);
+        const auto shape = UiSurface::outline(bounds, tabRadius, true);
+        painter.fillPath(shape, selected ? palette().base() : palette().alternateBase());
+        painter.save();
+        painter.setClipRect(bounds.adjusted(-1, -1, 1, -0.5), Qt::IntersectClip);
+        painter.setPen(palette().mid().color());
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(shape);
+        painter.restore();
+        style()->drawControl(QStyle::CE_TabBarTabLabel, &option, &painter, this);
+    };
+    for (int index = 0; index < count(); ++index) {
+        if (index != currentIndex()) {
+            drawTab(index);
+        }
+    }
+    if (currentIndex() >= 0) {
+        drawTab(currentIndex());
+    }
     if (m_entryTarget >= ungroupedTab && m_entryTarget < count()) {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setClipRect(visibleStrip());
         painter.setPen(QPen(palette().link().color(), 2));
-        painter.drawRoundedRect(tabRect(m_entryTarget).adjusted(1, 1, -2, -2), tabRadius, tabRadius);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(UiSurface::outline(tabRect(m_entryTarget).adjusted(1, 1, -2, -2), tabRadius));
     }
 }

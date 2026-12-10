@@ -1,17 +1,21 @@
 #include "app_theme.h"
+#include "rounded_surface.h"
 #include "control_feedback.h"
 #include "motion.h"
 #include "tool_icons.h"
 
 #include <QAbstractButton>
 #include <QApplication>
-#include <QEvent>
+#include <QDialogButtonBox>
+#include <QFocusEvent>
 #include <QFontDatabase>
 #include <QPainter>
-#include <QPainterPath>
+#include <QKeySequenceEdit>
+#include <QPushButton>
 #include <QProxyStyle>
 #include <QSettings>
 #include <QStyleHints>
+#include <QStyleOption>
 #include <QWidget>
 
 #ifdef Q_OS_WIN
@@ -24,6 +28,112 @@ constexpr auto themeSetting = "appearance/theme";
 constexpr auto accentSetting = "appearance/accent";
 AppTheme currentTheme = AppTheme::Dark;
 AppAccent currentAccent = AppAccent::Blue;
+
+
+enum class ButtonSurface { Default, Glass, Header, Tab, History, Close };
+
+ButtonSurface buttonSurface(const QWidget *widget)
+{
+    if (!qobject_cast<const QPushButton *>(widget)) {
+        return ButtonSurface::Default;
+    }
+    const auto name = widget->objectName();
+    if (name == QLatin1String("settingsButton") || name == QLatin1String("updateDownload")) {
+        return ButtonSurface::Header;
+    }
+    if (name == QLatin1String("windowClose")) {
+        return ButtonSurface::Close;
+    }
+    if (widget->property("settingsTab").toBool()) {
+        return ButtonSurface::Tab;
+    }
+    if (name == QLatin1String("clearHistory") || widget->property("historyHeaderAction").toBool()) {
+        return ButtonSurface::History;
+    }
+    if (widget->property("glassButton").toBool() || qobject_cast<const QDialogButtonBox *>(widget->parentWidget())) {
+        return ButtonSurface::Glass;
+    }
+    return ButtonSurface::Default;
+}
+
+bool destructiveButton(const QString &name)
+{
+    return name == QLatin1String("windowClose") || name == QLatin1String("clearHistory")
+        || name == QLatin1String("confirmClearHistory") || name == QLatin1String("deleteHistoryGroup")
+        || name == QLatin1String("batchDeleteHistory") || name == QLatin1String("confirmBatchDeleteHistory");
+}
+
+void paintButtonSurface(QPainter &painter, const QStyleOption &option, const QWidget &widget, ButtonSurface surface)
+{
+    const auto &palette = option.palette;
+    const auto state = option.state;
+    const bool enabled = state.testFlag(QStyle::State_Enabled);
+    const bool hovered = enabled && state.testFlag(QStyle::State_MouseOver);
+    const bool pressed = enabled && state.testFlag(QStyle::State_Sunken);
+    const bool focused = enabled && state.testFlag(QStyle::State_HasFocus) && widget.property(ControlFeedback::keyboardFocus).toBool();
+    const auto name = widget.objectName();
+    auto fill = QColor(Qt::transparent);
+    auto edge = QColor(Qt::transparent);
+    qreal radius = 8;
+
+    switch (surface) {
+    case ButtonSurface::Glass: {
+        const bool selected = enabled && ((widget.property("appearanceOption").toBool() && state.testFlag(QStyle::State_On))
+                                            || name == QLatin1String("stitchSave")
+                                            || name == QLatin1String("scrollCaptureConfirm"));
+        fill = pressed || (selected && !hovered) ? palette.highlight().color()
+             : hovered ? palette.midlight().color() : palette.button().color();
+        edge = hovered || selected ? palette.link().color() : palette.mid().color();
+        break;
+    }
+    case ButtonSurface::Header:
+        if (hovered || pressed) {
+            fill = pressed ? palette.highlight().color() : palette.midlight().color();
+        }
+        break;
+    case ButtonSurface::Tab:
+        if (hovered || state.testFlag(QStyle::State_On)) {
+            fill = state.testFlag(QStyle::State_On) ? palette.midlight().color() : palette.light().color();
+        }
+        break;
+    case ButtonSurface::History:
+        radius = 6;
+        if (hovered) {
+            fill = palette.light().color();
+        }
+        break;
+    case ButtonSurface::Close:
+        radius = 7;
+        break;
+    case ButtonSurface::Default:
+        return;
+    }
+
+    if (focused) {
+        edge = palette.link().color();
+    }
+    if (hovered && destructiveButton(name)) {
+        fill = QColor(pressed ? "#c50f1f" : "#e81123");
+        edge = fill;
+    }
+    if (fill.alpha() || edge.alpha()) {
+        const auto stroke = edge.alpha() ? QPen(edge, focused ? 2 : 1) : QPen(Qt::NoPen);
+        UiSurface::draw(painter, option.rect, radius, fill, stroke);
+    }
+}
+
+int panelRadius(const QWidget &widget)
+{
+    const auto name = widget.objectName();
+    if (name == QLatin1String("previewPanel") || name == QLatin1String("historyPanel")) {
+        return 13;
+    }
+    return name == QLatin1String("historyHelpBubble") ? 11 : 0;
+}
+
+#ifdef Q_OS_WIN
+bool configureWindowBackdrop(QWidget &window);
+#endif
 
 class AppStyle final : public QProxyStyle
 {
@@ -42,15 +152,84 @@ public:
         return QProxyStyle::styleHint(hint, option, widget, returnData);
     }
 
+    void polish(QWidget *widget) override
+    {
+        QProxyStyle::polish(widget);
+        if (panelRadius(*widget) > 0) {
+            widget->setAttribute(Qt::WA_StyledBackground);
+        }
+    }
+
+    void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
+                       const QWidget *widget) const override
+    {
+        if (widget && element == PE_Widget) {
+            if (const int radius = panelRadius(*widget); radius > 0) {
+                UiSurface::draw(*painter, option->rect, radius, option->palette.alternateBase(),
+                                QPen(option->palette.mid(), 1));
+                return;
+            }
+        }
+        if (widget && element == PE_PanelLineEdit) {
+            const auto name = widget->objectName();
+            const bool inlineEditor = name == QLatin1String("historyGroupNameEditor")
+                || name == QLatin1String("historyEntryNameEditor");
+            if (inlineEditor || name == QLatin1String("newHistoryGroupName")
+                || name == QLatin1String("screenshotFilenamePrefix")
+                || qobject_cast<const QKeySequenceEdit *>(widget->parentWidget())) {
+                const auto &palette = option->palette;
+                const bool focused = inlineEditor || option->state.testFlag(State_HasFocus);
+                UiSurface::draw(*painter, option->rect, inlineEditor ? 6 : 8, palette.base(),
+                                QPen(focused ? palette.link() : palette.mid(), 1));
+                return;
+            }
+        }
+        if (element == PE_FrameFocusRect && buttonSurface(widget) != ButtonSurface::Default) {
+            return;
+        }
+        QProxyStyle::drawPrimitive(element, option, painter, widget);
+    }
+
+    void drawControl(ControlElement element, const QStyleOption *option, QPainter *painter,
+                     const QWidget *widget) const override
+    {
+        if (element == CE_PushButtonBevel) {
+            const auto surface = buttonSurface(widget);
+            if (surface != ButtonSurface::Default) {
+                paintButtonSurface(*painter, *option, *widget, surface);
+                return;
+            }
+        }
+        QProxyStyle::drawControl(element, option, painter, widget);
+    }
+
 protected:
     bool eventFilter(QObject *object, QEvent *event) override
     {
-        if (event->type() == QEvent::MouseButtonPress) {
-            if (auto *button = qobject_cast<QAbstractButton *>(object); button && button->hasFocus()) {
-                button->clearFocus();
+        const auto type = event->type();
+        if (auto *button = qobject_cast<QAbstractButton *>(object)) {
+            if (type == QEvent::FocusIn) {
+                const auto reason = static_cast<QFocusEvent *>(event)->reason();
+                if (reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason) {
+                    button->setProperty(ControlFeedback::keyboardFocus, reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason
+                                        || reason == Qt::ShortcutFocusReason);
+                }
+            } else if (type == QEvent::MouseButtonPress) {
+                button->setProperty(ControlFeedback::keyboardFocus, false);
+                if (button->hasFocus()) {
+                    button->clearFocus();
+                }
+            } else if (type == QEvent::KeyPress && button->hasFocus() && !button->property(ControlFeedback::keyboardFocus).toBool()) {
+                button->setProperty(ControlFeedback::keyboardFocus, true);
+                button->update();
             }
         }
         if (auto *widget = qobject_cast<QWidget *>(object)) {
+#ifdef Q_OS_WIN
+            if ((type == QEvent::WinIdChange || type == QEvent::Show) && widget->property("jiejuBackdrop").toBool()) {
+                configureWindowBackdrop(*widget);
+            }
+#endif
             ControlFeedback::updateFor(*widget, *event);
         }
         return QProxyStyle::eventFilter(object, event);
@@ -60,8 +239,6 @@ protected:
 constexpr auto appStyle = R"(
     QLabel#appTitle { color: palette(window-text); font-size: 21px; font-weight: 600; }
     QLabel#shortcutKey { color: %1; font-size: 12px; }
-    QFrame#previewPanel, QFrame#historyPanel { background: palette(alternate-base); border-radius: 13px;
-        border: 1px solid palette(mid); }
     QLabel#previewTitle, QLabel#historyTitle, QLabel#historyHelpTitle, QLabel#newHistoryGroupLabel { color: palette(window-text); font-size: 14px; font-weight: 600; }
     QLabel#dimensions { color: %1; font-size: 12px; }
     QLabel#status, QLabel#settingsHint, QLabel#historyEmpty, QLabel#historyHelpText,
@@ -69,115 +246,43 @@ constexpr auto appStyle = R"(
     QLabel#settingsError, QLabel#stitchError, QLabel#newHistoryGroupError { color: %2; font-size: 13px; }
     QLabel#settingsPageTitle { color: palette(window-text); font-size: 18px; font-weight: 600; }
     QLabel#settingsTitle { color: palette(window-text); font-size: 15px; font-weight: 600; }
-    QProgressBar#updateProgress { color: palette(window-text); background: palette(base); border: none; border-radius: 5px; }
-    QProgressBar#updateProgress::chunk { background: palette(highlight); border-radius: 5px; }
     QListView#historyList { background: palette(base); color: palette(text);
         border: none; outline: none; padding: 3px; }
-    QListView#historyList::item { min-height: 45px; padding: 3px 0; border-radius: 6px;
-        border: 1px solid transparent; }
-    QListView#historyList::item:hover { background: palette(light); }
-    QListView#historyList::item:selected { color: palette(highlighted-text); background: palette(button); }
-    QListView#historyList::item:focus { border-color: palette(link); }
+    QListView#historyList::item { min-height: 45px; padding: 3px 0; border: 1px solid transparent; }
     QTabBar#historyGroups::tab {
-        background: palette(alternate-base); color: palette(window-text);
-        border: 1px solid palette(mid); border-bottom-color: transparent;
-        border-top-left-radius: 7px; border-top-right-radius: 7px;
+        color: palette(window-text); border: 1px solid transparent;
         padding: 5px 8px; margin-right: 3px;
     }
-    QTabBar#historyGroups::tab:selected { background: palette(base); border-bottom-color: palette(base); }
     QTabBar#historyGroups::tab:hover { color: palette(link); }
-    QPushButton[historyHeaderAction="true"] {
-        color: palette(window-text); background: transparent; border: 1px solid transparent;
-        border-radius: 6px; padding: 0;
-    }
-    QPushButton[historyHeaderAction="true"]:hover { background: palette(light); color: palette(link); }
-    QPushButton[historyHeaderAction="true"]:focus { border-color: palette(link); }
+    QPushButton[historyHeaderAction="true"] { color: palette(window-text); padding: 0; }
+    QPushButton[historyHeaderAction="true"]:hover { color: palette(link); }
     QPushButton[historyHeaderAction="true"]:disabled { color: palette(mid); }
-    QFrame#historyHelpBubble {
-        background: palette(alternate-base); border: 1px solid palette(mid); border-radius: 11px;
-    }
     QDialog#newHistoryGroupDialog { background: palette(window); }
-    QLineEdit#newHistoryGroupName {
-        color: palette(text); background: palette(base); border: 1px solid palette(mid);
-        border-radius: 8px; padding: 0 10px; font-size: 14px;
-    }
-    QLineEdit#newHistoryGroupName:focus { border-color: palette(link); }
-    QLineEdit#historyGroupNameEditor, QLineEdit#historyEntryNameEditor {
-        color: palette(text); background: palette(base); border: 1px solid palette(link);
-        border-radius: 6px; padding: 2px 5px;
-    }
-    QToolButton#historyGroupRemove {
-        background: transparent; border: none; border-radius: 5px; padding: 0;
-    }
-    QPushButton#clearHistory { color: %1; background: transparent; border: 1px solid transparent;
-        border-radius: 6px; padding: 3px 8px; font-size: 13px; }
-    QToolButton[historyAction="true"]:hover { background: palette(midlight); }
-    QPushButton#clearHistory:focus { border-color: palette(link); }
-    QToolButton[historyAction="true"] { background: transparent; border: none; border-radius: 6px; }
+    QLineEdit#newHistoryGroupName { color: palette(text); padding: 0 11px; font-size: 14px; }
+    QLineEdit#historyGroupNameEditor, QLineEdit#historyEntryNameEditor { color: palette(text); padding: 3px 6px; }
+    QPushButton#clearHistory { color: %1; padding: 4px 9px; font-size: 13px; }
 
     QPushButton[glassButton="true"], QDialogButtonBox QPushButton {
-        background: palette(button); color: palette(button-text);
-        border: 1px solid palette(mid); border-radius: 8px;
-        padding: 0 12px; font-size: 14px; min-height: 38px; }
-    QPushButton[glassButton="true"]:hover, QDialogButtonBox QPushButton:hover {
-        background: palette(midlight); border-color: palette(link); }
-    QPushButton[glassButton="true"]:pressed, QDialogButtonBox QPushButton:pressed {
-        background: palette(highlight); }
+        color: palette(button-text); padding: 1px 13px; font-size: 14px; min-height: 38px; }
     QPushButton[appearanceOption="true"] { min-height: 30px; }
     QPushButton[appearanceOption="true"]:checked, QPushButton#stitchSave {
-        color: palette(highlighted-text); background: palette(highlight); border-color: palette(link); font-weight: 600; }
-    QPushButton#stitchSave:hover { background: palette(midlight); }
-    QPushButton#stitchSave:pressed { background: palette(highlight); }
-    QPushButton[glassButton="true"]:disabled, QDialogButtonBox QPushButton:disabled { color: %1; }
-    QPushButton#stitchSave:disabled { color: %1; background: palette(button); border-color: palette(mid); }
+        color: palette(highlighted-text); font-weight: 600; }
+    QPushButton[glassButton="true"]:disabled, QDialogButtonBox QPushButton:disabled,
+    QPushButton#stitchSave:disabled { color: %1; }
     QPushButton#saveShortcut { font-weight: 600; }
-    QPushButton[glassButton="true"]:focus, QDialogButtonBox QPushButton:focus {
-        border: 2px solid palette(link); padding: 0 11px; }
     QPushButton#windowClose:hover, QPushButton#clearHistory:hover,
-    QToolButton#deleteHistoryEntry:hover, QToolButton#historyGroupRemove:hover,
     QPushButton#confirmClearHistory:hover, QPushButton#deleteHistoryGroup:hover,
     QPushButton#batchDeleteHistory:hover, QPushButton#confirmBatchDeleteHistory:hover {
-        color: #fff5f5; background: #E81123; border-color: #E81123; }
-    QPushButton#windowClose:hover:pressed,
-    QPushButton#clearHistory:hover:pressed, QToolButton#deleteHistoryEntry:hover:pressed,
-    QToolButton#historyGroupRemove:hover:pressed,
-    QPushButton#confirmClearHistory:hover:pressed, QPushButton#deleteHistoryGroup:hover:pressed,
-    QPushButton#batchDeleteHistory:hover:pressed, QPushButton#confirmBatchDeleteHistory:hover:pressed { background: #c50f1f; border-color: #c50f1f; }
-    QPushButton#settingsButton, QPushButton#updateDownload {
-        background: transparent; border-color: transparent; padding: 0; }
-    QPushButton#settingsButton:hover, QPushButton#updateDownload:hover { background: palette(midlight); }
-    QPushButton#settingsButton:pressed, QPushButton#updateDownload:pressed { background: palette(highlight); }
-    QPushButton#settingsButton:focus, QPushButton#updateDownload:focus { border-color: palette(link); padding: 0; }
-    QPushButton[settingsTab="true"] {
-        color: palette(window-text); background: transparent; border: 1px solid transparent;
-        border-radius: 8px; padding: 0; }
-    QPushButton[settingsTab="true"]:hover { background: palette(light); }
-    QPushButton[settingsTab="true"]:checked { background: palette(midlight); }
-    QPushButton[settingsTab="true"]:focus { border-color: palette(link); }
+        color: #fff5f5; }
+    QPushButton#settingsButton, QPushButton#updateDownload { padding: 0; }
+    QPushButton[settingsTab="true"] { color: palette(window-text); padding: 0; }
     QFrame#settingsPageIndicator { background: palette(link); border: none; }
     QFrame#settingsColumnDivider { background: palette(mid); border: none; }
     QLabel#settingsSidebarHint {
         color: palette(tooltip-text); padding: 7px 12px; font-size: 13px; font-weight: 600; }
-    QPlainTextEdit#releaseNotesBody {
-        color: palette(text); background: palette(alternate-base); border: 1px solid palette(mid);
-        border-radius: 8px; padding: 8px; font-size: 13px; }
-    QPlainTextEdit#releaseNotesBody:focus { border-color: palette(link); }
-    QPlainTextEdit#releaseNotesBody QScrollBar:vertical {
-        background: transparent; border: none; width: 10px; margin: 3px 0; }
-    QPlainTextEdit#releaseNotesBody QScrollBar::handle:vertical {
-        background: palette(mid); border-radius: 4px; min-height: 22px; margin: 0 1px; }
-    QPlainTextEdit#releaseNotesBody QScrollBar::handle:vertical:hover { background: palette(link); }
-    QPlainTextEdit#releaseNotesBody QScrollBar::add-line:vertical, QPlainTextEdit#releaseNotesBody QScrollBar::sub-line:vertical {
-        background: transparent; border: none; height: 0; }
-    QPlainTextEdit#releaseNotesBody QScrollBar::add-page:vertical, QPlainTextEdit#releaseNotesBody QScrollBar::sub-page:vertical {
-        background: transparent; }
-    QPushButton#windowClose { background: transparent; border: none; border-radius: 7px; }
-    QPushButton#windowClose:focus { border: 1px solid palette(link); }
-    QKeySequenceEdit QLineEdit { color: palette(text); background: palette(base);
-        border: 1px solid palette(mid); border-radius: 8px; padding: 8px 11px; }
-    QLineEdit#screenshotFilenamePrefix { color: palette(text); background: palette(base);
-        border: 1px solid palette(mid); border-radius: 8px; padding: 0 11px; min-height: 38px; }
-    QKeySequenceEdit QLineEdit:focus, QLineEdit#screenshotFilenamePrefix:focus { border-color: palette(link); }
+    QPlainTextEdit#releaseNotesBody { color: palette(text); font-size: 13px; }
+    QKeySequenceEdit QLineEdit { color: palette(text); padding: 9px 12px; }
+    QLineEdit#screenshotFilenamePrefix { color: palette(text); padding: 1px 12px; min-height: 38px; }
     QToolTip { color: palette(window-text); background: palette(alternate-base); border: 1px solid palette(mid); }
 )";
 
@@ -275,6 +380,22 @@ void updateBackdropScheme(HWND window)
     const BOOL dark = currentTheme == AppTheme::Dark ? TRUE : FALSE;
     DwmSetWindowAttribute(window, immersiveDarkMode, &dark, sizeof(dark));
 }
+
+bool configureWindowBackdrop(QWidget &window)
+{
+    const auto native = reinterpret_cast<HWND>(window.internalWinId());
+    if (!native) {
+        return false;
+    }
+    constexpr DWORD systemBackdropType = 38;
+    constexpr int transientAcrylic = 3;
+    const MARGINS margins{-1, -1, -1, -1};
+    updateBackdropScheme(native);
+    const bool acrylic = SUCCEEDED(DwmSetWindowAttribute(native, systemBackdropType, &transientAcrylic, sizeof(transientAcrylic)))
+        && SUCCEEDED(DwmExtendFrameIntoClientArea(native, &margins));
+    window.setProperty("jiejuAcrylic", acrylic);
+    return acrylic;
+}
 #endif
 
 void applyAppearance(QApplication &app, AppTheme theme)
@@ -361,8 +482,16 @@ void setAppAccent(AppAccent accent)
     auto palette = qApp->palette();
     applyInteractionColors(palette, currentTheme, currentAccent);
     qApp->setPalette(palette);
-    // Qt 会缓存样式表解析出的颜色，刷新已应用样式的控件。
+    // 仅刷新使用样式表的控件，避免重抛光透明顶层窗口。
     for (auto *widget : QApplication::allWidgets()) {
+        if (widget->isWindow() && widget->testAttribute(Qt::WA_TranslucentBackground)) {
+            auto widgetPalette = widget->palette();
+            const auto resolveMask = widgetPalette.resolveMask();
+            applyInteractionColors(widgetPalette, currentTheme, currentAccent);
+            widgetPalette.setResolveMask(resolveMask);
+            widget->setPalette(widgetPalette);
+            continue;
+        }
         if (widget->testAttribute(Qt::WA_StyleSheet) && widget->testAttribute(Qt::WA_WState_Polished)) {
             widget->style()->polish(widget);
         }
@@ -381,20 +510,18 @@ bool enableWindowBackdrop(QWidget &window)
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == QStringLiteral("windows")) {
         window.setProperty("jiejuBackdrop", true);
-        const auto nativeWindow = reinterpret_cast<HWND>(window.winId());
-        constexpr DWORD systemBackdropType = 38;
-        constexpr int transientAcrylic = 3;
-        updateBackdropScheme(nativeWindow);
-        if (SUCCEEDED(DwmSetWindowAttribute(nativeWindow, systemBackdropType,
-                                            &transientAcrylic, sizeof(transientAcrylic)))) {
-            const MARGINS margins{-1, -1, -1, -1};
-            return SUCCEEDED(DwmExtendFrameIntoClientArea(nativeWindow, &margins));
-        }
+        window.winId();
+        return configureWindowBackdrop(window);
     }
 #else
     Q_UNUSED(window);
 #endif
     return false;
+}
+
+void paintWindowBackdrop(QWidget &window)
+{
+    paintWindowBackdrop(window, window.property("jiejuAcrylic").toBool());
 }
 
 void paintWindowBackdrop(QWidget &window, bool acrylic)
@@ -413,11 +540,9 @@ void paintWindowBackdrop(QWidget &window, bool acrylic)
         tint.setColorAt(1, acrylic ? QColor(23, 24, 27, 192) : QColor("#1b1c20"));
     }
     constexpr qreal cornerRadius = 12;
-    QPainterPath surface;
     const qreal radius = window.isMaximized() ? 0 : cornerRadius;
     // 对齐到物理像素，避免分数缩放时抗锯齿在直边留下一像素的半透明线。
     const QTransform deviceTransform = painter.deviceTransform();
     const QRectF deviceBounds = deviceTransform.mapRect(QRectF(window.rect())).toAlignedRect();
-    surface.addRoundedRect(deviceTransform.inverted().mapRect(deviceBounds), radius, radius);
-    painter.fillPath(surface, tint);
+    painter.fillPath(UiSurface::outline(deviceTransform.inverted().mapRect(deviceBounds), radius), tint);
 }

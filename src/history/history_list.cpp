@@ -1,4 +1,5 @@
 #include "history_list.h"
+#include "ui/rounded_surface.h"
 #include "capture_history.h"
 #include "history_panel.h"
 #include "ui/motion.h"
@@ -26,6 +27,7 @@
 #include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QToolTip>
+#include <QUrl>
 #include <QVariantAnimation>
 
 #include <algorithm>
@@ -112,7 +114,7 @@ void paintGroupTag(QPainter &painter, const QRect &rect, const QString &text, co
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(palette.color(group, QPalette::Mid));
     painter.setBrush(palette.brush(group, QPalette::AlternateBase));
-    painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    painter.drawPath(UiSurface::outline(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 6));
     painter.setPen(palette.color(group, QPalette::WindowText));
     painter.setFont(tagFont(font));
     const auto label = rect.adjusted(tagPadding, 0, -tagPadding, 0);
@@ -239,24 +241,22 @@ public:
 
         const auto thumbnail = item.icon;
         const auto label = item.text;
-        item.icon = QIcon();
-        item.text.clear();
-        item.features &= ~(QStyleOptionViewItem::HasDecoration | QStyleOptionViewItem::HasDisplay);
-        item.showDecorationSelected = true;
-        if (index == m_view.m_hovered) {
-            item.state |= QStyle::State_MouseOver;
-        }
-
-        const QWidget *widget = item.widget;
-        const QStyle *style = widget ? widget->style() : QApplication::style();
+        const auto group = !item.state.testFlag(QStyle::State_Enabled) ? QPalette::Disabled
+                         : item.state.testFlag(QStyle::State_Active) ? QPalette::Active : QPalette::Inactive;
+        const bool selected = item.state.testFlag(QStyle::State_Selected);
+        const bool hovered = index == m_view.m_hovered || item.state.testFlag(QStyle::State_MouseOver);
+        const bool focused = item.state.testFlag(QStyle::State_HasFocus);
         painter->save();
-        style->drawControl(QStyle::CE_ItemViewItem, &item, painter, widget);
+        if (selected || hovered || focused) {
+            const auto fill = selected ? item.palette.brush(group, QPalette::Button)
+                : hovered ? item.palette.brush(group, QPalette::Light) : QBrush(Qt::NoBrush);
+            const auto stroke = focused ? QPen(item.palette.brush(group, QPalette::Link), 1) : QPen(Qt::NoPen);
+            UiSurface::draw(*painter, item.rect, 6, fill, stroke);
+        }
         painter->setClipRect(item.rect, Qt::IntersectClip);
         const auto mode = item.state.testFlag(QStyle::State_Enabled) ? QIcon::Normal : QIcon::Disabled;
         thumbnail.paint(painter, m_view.thumbnailRect(item.rect), Qt::AlignCenter, mode);
 
-        const auto group = !item.state.testFlag(QStyle::State_Enabled) ? QPalette::Disabled
-                         : item.state.testFlag(QStyle::State_Active) ? QPalette::Active : QPalette::Inactive;
         const auto category = index.data(CaptureHistory::GroupLabelRole).toString();
         const auto areas = labelRects(m_view.labelRect(index, item.rect), category, item.font);
         paintGroupTag(*painter, areas.group, category, item.font, item.palette, group);
@@ -328,7 +328,7 @@ HistoryList::HistoryList(QWidget *parent, const std::function<void(const QModelI
     setMouseTracking(true);
     setEditTriggers(QAbstractItemView::NoEditTriggers);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    verticalScrollBar()->setStyleSheet(QString::fromUtf8(compactScrollBarStyle));
+    setVerticalScrollBar(new CompactScrollBar(this));
     setSelectionMode(QAbstractItemView::ExtendedSelection);
     setSelectionRectVisible(true);
     setAcceptDrops(true);
@@ -498,7 +498,7 @@ QPixmap HistoryList::rowDragPixmap(const QModelIndex &index, const QSize &size) 
     const QRect row(QPoint(), size);
     painter.setPen(palette().link().color());
     painter.setBrush(palette().button());
-    painter.drawRoundedRect(QRectF(row).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    painter.drawPath(UiSurface::outline(QRectF(row).adjusted(0.5, 0.5, -0.5, -0.5), 6));
 
     const QRect grip(rowInset, row.center().y() - actionSide / 2, actionSide, actionSide);
     toolIcon(ToolGlyph::Grip, palette().text().color()).paint(&painter, grip);
@@ -549,6 +549,19 @@ void HistoryList::startEntryDrag()
     auto *drag = new QDrag(this);
     auto *payload = new QMimeData;
     payload->setData(historyEntryMimeType, QByteArray::number(m_draggedEntries.size()));
+    if (const auto *history = qobject_cast<const CaptureHistory *>(model())) {
+        QList<QUrl> files;
+        files.reserve(m_draggedEntries.size());
+        for (const auto &entry : m_draggedEntries) {
+            const QFileInfo file = history->file(entry);
+            if (file.isFile()) {
+                files.append(QUrl::fromLocalFile(file.absoluteFilePath()));
+            }
+        }
+        if (!files.isEmpty()) {
+            payload->setUrls(files);
+        }
+    }
     drag->setMimeData(payload);
     drag->setPixmap(rowDragPixmap(m_dragged, row.size()));
     drag->setHotSpot(m_dragOrigin - row.topLeft());
@@ -558,7 +571,8 @@ void HistoryList::startEntryDrag()
     viewport()->update();
 
     const QPointer<HistoryList> alive(this);
-    drag->exec(Qt::MoveAction);
+    // 外部文件管理器只能复制 PNG。应用内排序和分组仍使用自己的拖放数据。
+    drag->exec(Qt::CopyAction);
     if (alive) {
         m_draggedEntries.clear();
         m_dragged = QPersistentModelIndex();
@@ -710,7 +724,8 @@ void HistoryList::paintDraggedRows(QPaintEvent *event)
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(QPen(palette().link().color(), 1, Qt::DashLine));
         painter.setBrush(tint);
-        painter.drawRoundedRect(QRectF(source).translated(0, top - source.top()).adjusted(3, 3, -3, -3), 6, 6);
+        auto ghost = QRectF(source).translated(0, top - source.top()).adjusted(3, 3, -3, -3);
+        painter.drawPath(UiSurface::outline(ghost, 6));
         painter.restore();
     }
 
@@ -865,9 +880,8 @@ QModelIndex HistoryList::singleSelectedIndex() const
 
 QToolButton *HistoryList::makeAction(QWidget *parent, ToolGlyph glyph, const QString &name, const QString &label)
 {
-    auto *button = new QToolButton(parent);
+    auto *button = new UiSurface::HistoryAction(parent, glyph == ToolGlyph::Remove);
     button->setObjectName(name);
-    button->setProperty("historyAction", true);
     setThemedToolIcon(*button, glyph);
     button->setAccessibleName(label);
     button->setToolTip(label);

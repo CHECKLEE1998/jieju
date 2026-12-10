@@ -61,6 +61,7 @@ private slots:
     void usesConsistentToolIconSize();
     void refreshPreservesCustomToolIconSize();
     void changesOpenWidgetsAndSavesPreference();
+    void showsSettingsButtonBorderOnlyAfterKeyboardFocus();
     void changesAccentWithoutChangingTheBaseTheme();
     void onlyChangesInteractionColorsAndPreservesTheBackdrop();
     void preservesNativeBackdropAttributesOnAccentChange();
@@ -111,6 +112,42 @@ void AppThemeTest::refreshPreservesCustomToolIconSize()
     QCOMPARE(button.iconSize(), QSize(20, 20));
     refreshThemedToolIcons();
     QCOMPARE(button.iconSize(), QSize(20, 20));
+}
+
+
+void AppThemeTest::showsSettingsButtonBorderOnlyAfterKeyboardFocus()
+{
+    QWidget window;
+    QPushButton settings(&window);
+    settings.setObjectName(QStringLiteral("settingsButton"));
+    settings.setProperty("glassButton", true);
+    settings.setFixedSize(38, 40);
+    QPushButton other(&window);
+    other.move(50, 0);
+    window.resize(140, 80);
+    window.show();
+    window.activateWindow();
+    QTRY_VERIFY(window.isActiveWindow());
+
+    const auto hasOutline = [&settings] {
+        const QImage surface = settings.grab().toImage();
+        const int x = surface.width() / 2;
+        const QColor outline = qApp->palette().color(QPalette::Link);
+        for (int y = 0; y < qCeil(surface.devicePixelRatio() * 3); ++y) {
+            if (surface.pixelColor(x, y) == outline) {
+                return true;
+            }
+        }
+        return false;
+    };
+    other.setFocus();
+    settings.setFocus(Qt::OtherFocusReason);
+    QVERIFY(settings.hasFocus());
+    QVERIFY(!hasOutline());
+
+    other.setFocus();
+    settings.setFocus(Qt::TabFocusReason);
+    QVERIFY(hasOutline());
 }
 
 void AppThemeTest::changesOpenWidgetsAndSavesPreference()
