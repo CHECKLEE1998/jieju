@@ -47,6 +47,28 @@ void movePointer(QWidget *viewport, const QPoint &position, Qt::MouseButtons but
                       Qt::NoButton, buttons, Qt::NoModifier);
     QApplication::sendEvent(viewport, &event);
 }
+
+void verifyRowHighlights(QListView &view)
+{
+    const auto image = view.viewport()->grab().toImage();
+    const auto fill = view.palette().midlight().color().rgb();
+    for (int row = 0; row < view.model()->rowCount(); ++row) {
+        const auto index = view.model()->index(row, 0);
+        const auto rect = view.visualRect(index);
+        if (!view.viewport()->rect().contains(rect.center())) {
+            continue;
+        }
+        // 在缩略图左侧的留白取色，核对实际绘制结果与选区是否一致。
+        const QPoint sample(rect.left() + 4, rect.center().y());
+        const auto color = image.pixelColor(sample * image.devicePixelRatio()).rgb();
+        const bool selected = view.selectionModel()->isSelected(index);
+        QCOMPARE(color == fill, selected);
+        if (selected) {
+            const QPoint edge(rect.left(), rect.center().y());
+            QCOMPARE(image.pixelColor(edge * image.devicePixelRatio()).rgb(), view.palette().link().color().rgb());
+        }
+    }
+}
 }
 
 class HistoryPanelTest : public QObject
@@ -108,9 +130,11 @@ void HistoryPanelTest::altClickTogglesEntries()
     QCOMPARE(stitch.last().at(0).toBool(), false);
     altClick(top);
     QCOMPARE(panel.selectedEntries(), (QModelIndexList{top, bottom}));
+    verifyRowHighlights(*view);
     QCOMPARE(stitch.last().at(0).toBool(), true);
     altClick(top);
     QCOMPARE(panel.selectedEntries(), QModelIndexList{bottom});
+    verifyRowHighlights(*view);
     QCOMPARE(stitch.last().at(0).toBool(), false);
     altClick(bottom);
     QVERIFY(panel.selectedEntries().isEmpty());
@@ -207,6 +231,7 @@ void HistoryPanelTest::dragSelectsRows()
     movePointer(viewport, end, Qt::LeftButton);
     QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
     QCOMPARE(panel.selectedEntries(), (QModelIndexList{first, history.index(2, 0), last}));
+    verifyRowHighlights(*view);
     QCOMPARE(stitch.last().at(0).toBool(), true);
     QVERIFY(preview.isEmpty());
 
