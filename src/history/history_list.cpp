@@ -245,12 +245,15 @@ public:
                          : item.state.testFlag(QStyle::State_Active) ? QPalette::Active : QPalette::Inactive;
         const bool selected = item.state.testFlag(QStyle::State_Selected);
         const bool hovered = index == m_view.m_hovered || item.state.testFlag(QStyle::State_MouseOver);
-        const bool focused = item.state.testFlag(QStyle::State_HasFocus);
+        const bool keyboardFocus = item.state.testFlag(QStyle::State_HasFocus)
+            && m_view.testAttribute(Qt::WA_KeyboardFocusChange);
         painter->save();
-        if (selected || hovered || focused) {
-            const auto fill = selected ? item.palette.brush(group, QPalette::Button)
+        if (selected || hovered || keyboardFocus) {
+            const auto fill = selected ? item.palette.brush(group, QPalette::Midlight)
                 : hovered ? item.palette.brush(group, QPalette::Light) : QBrush(Qt::NoBrush);
-            const auto stroke = focused ? QPen(item.palette.brush(group, QPalette::Link), 1) : QPen(Qt::NoPen);
+            const auto stroke = selected || keyboardFocus
+                ? QPen(item.palette.brush(group, QPalette::Link), keyboardFocus ? 2 : 1)
+                : QPen(Qt::NoPen);
             UiSurface::draw(*painter, item.rect, 6, fill, stroke);
         }
         painter->setClipRect(item.rect, Qt::IntersectClip);
@@ -264,7 +267,7 @@ public:
         const auto &labelArea = areas.name;
         painter->setClipRect(labelArea, Qt::IntersectClip);
         painter->setFont(item.font);
-        const auto textRole = item.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
+        const auto textRole = selected ? QPalette::HighlightedText : QPalette::Text;
         painter->setPen(item.palette.color(group, textRole));
         if (index == m_view.m_hovered && m_view.m_labelAnimation->state() == QAbstractAnimation::Running) {
             paintScrollingName(*painter, labelArea, label, item.fontMetrics,
